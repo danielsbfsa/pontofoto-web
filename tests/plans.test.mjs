@@ -99,3 +99,28 @@ test('frase da situação igual ao Android', () => {
   assert.ok(SITUATION.cumprida.includes(moodMessage('2026-11-11T18:00', 0, 480, 480, 4, false)));
   assert.ok(SITUATION.vermelho.includes(moodMessage('2026-11-10T14:00', -120, 200, 480, 2, true)));
 });
+
+test('estratégia com dias exatos: domingo fixo e o resto dividido (igual ao Android)', () => {
+  const cfg = { weekly: [480, 480, 480, 480, 480, 0, 0], tolerance: 10, holidays: new Set(), autoDouble: true };
+  const goal = { targetMinutes: 0, deadline: '2026-11-30', startMinutes: -720, createdOn: '2026-11-10' };
+  const strat = { even: false, days: { '2026-11-15': 120, '2026-11-16': 0, '2026-11-18': 0, '2026-11-19': 0 } };
+  const t = P.customTargets(goal, strat, -720, '2026-11-10', cfg, {});
+  assert.deepEqual(t, { '2026-11-15': 120, '2026-11-16': 160, '2026-11-18': 160, '2026-11-19': 160 }); // domingo 2h vale 4h; faltam 8h em 3 dias
+  const plan = P.strategyPlan(goal, strat, -720, '2026-11-10', cfg, {});
+  assert.equal(plan.perDay, 160); assert.equal(plan.shortfall, 0);
+  assert.equal(P.targetFor('2026-11-15', goal, strat, plan, cfg, {}), 120);
+  assert.equal(P.targetFor('2026-11-17', goal, strat, plan, cfg, {}), 0);
+});
+
+test('redução da jornada igual ao Android', () => {
+  const atual = [528, 528, 528, 528, 528, 0, 0], times = ['08:00', '12:00', '13:00', '17:48'];
+  let r = L.reductionPlan(atual, 42 * 60, 'SAIR_CEDO', [], times);
+  assert.equal(r.weekly.reduce((a, b) => a + b), 42 * 60); assert.equal(r.weekly[0], 504); assert.equal(r.times[3], '17:24');
+  r = L.reductionPlan(atual, 42 * 60, 'ALMOCO_MAIOR', [0, 4], times);
+  assert.deepEqual(r.weekly, [468, 528, 528, 528, 468, 0, 0]); assert.equal(r.times[2], '14:00');
+  r = L.reductionPlan(atual, 40 * 60, 'FOLGA_DIA', [4], times);
+  assert.equal(r.weekly[4], 0); assert.equal(r.weekly[0], 600);
+  const p42 = { from: L.DATE_42, label: '42 h', weekly: [504, 504, 504, 504, 504, 0, 0] };
+  assert.equal(L.expectedFor('2026-12-14', { weekly: atual, phases: [p42] }), 528);
+  assert.equal(L.expectedFor('2026-12-15', { weekly: atual, phases: [p42] }), 504);
+});

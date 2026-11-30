@@ -77,12 +77,24 @@ export async function loadData() {
 }
 
 let saveTimer = null;
+let pending = null;
+async function writeNow() {
+  const data = pending; pending = null;
+  if (!data) return;
+  try { await tx('kv', 'readwrite', (s) => s.put(JSON.parse(JSON.stringify(data)), 'data')); }
+  catch (e) { try { localStorage.setItem('pontofoto-data', JSON.stringify(data)); } catch (_) { /* sem espaço */ } }
+}
+/** Grava já (sem esperar): no iPhone o app pode ser fechado logo depois de bater o ponto. */
 export function saveData(data) {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try { await tx('kv', 'readwrite', (s) => s.put(data, 'data')); }
-    catch (e) { try { localStorage.setItem('pontofoto-data', JSON.stringify(data)); } catch (_) { /* sem espaço */ } }
-  }, 150);
+  pending = data;
+  saveTimer = setTimeout(writeNow, 0);
+}
+/** Garante a gravação ao sair do app (trocar de app, bloquear a tela). */
+export function flushData() { clearTimeout(saveTimer); return writeNow(); }
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => { flushData(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushData(); });
 }
 
 export async function putPhoto(blob) {

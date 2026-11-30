@@ -27,7 +27,7 @@ function hmap() {
 const holidaySettings = () => ({ uf: data.settings.uf, city: data.settings.city, customHolidays: data.settings.customHolidays || [],
   disabledHolidays: data.settings.disabledHolidays || [], includeOptional: !!data.settings.includeOptional,
   confirmedHolidays: data.settings.confirmedHolidays || [] });
-const cfg = () => L.applyAppointments({ weekly: data.settings.weekly, tolerance: data.settings.tolerance, lunch: data.settings.lunch,
+const cfg = () => L.applyAppointments({ weekly: data.settings.weekly, phases: data.settings.phases || [], tolerance: data.settings.tolerance, lunch: data.settings.lunch,
   holidays: new Set(Object.keys(hmap())), autoDouble: data.settings.autoDouble !== false }, data.appointments || []);
 const strategy = () => data.settings.strategy || { even: true, sat: 0, sun: 0, alt: 0 };
 const nowDT = () => L.localNow();
@@ -121,6 +121,7 @@ function goalBlock(goal, plan) {
     <div class="progress" style="margin-top:10px"><div style="width:${Math.round(plan.progress * 100)}%;${plan.reached ? 'background:var(--positive)' : ''}"></div></div>`;
 }
 
+const hid = (k) => (ap().hidden || []).includes(k);
 function homeView() {
   const now = nowDT(), t = today(), c = cfg(), by = byDate();
   const s = L.summarize(t, by[t], data.marks[t], c, now);
@@ -135,6 +136,8 @@ function homeView() {
   const missing = missingPunch(t, c, by);
   const pendingMun = pendingMunicipal(45)[0];
   const f = L.forecast(s, c, extraGoal, now);
+  const next = L.nextPunches(s, c, extraGoal, now, activeTimes(t));
+  const live = bank + L.liveDelta(s, c, now);
   const suggested = L.suggestType(s.punches);
   const name = firstName(data.settings.name);
   const status = s.dayType ? L.DAY_TYPES[s.dayType].label : s.openSince ? `Trabalhando desde ${hmOf(s.openSince)}`
@@ -170,8 +173,8 @@ function homeView() {
       <div class="grid2" style="margin-top:10px"><button class="btn outline" data-act="confirmHoliday" data-key="${esc(pendingMun.key)}" data-yes="">Trabalho normal</button>
       <button class="btn" data-act="confirmHoliday" data-key="${esc(pendingMun.key)}" data-yes="1">É folga</button></div></div>` : ''}
 
-    <div class="card tight tap" data-act="tab" data-tab="agenda"><div>${esc(P.moodMessage(now, bank, s.workedMinutes, s.expectedMinutes, s.punches.length, !!s.openSince))}</div>
-      ${nextHol ? `<div class="small" style="color:var(--primary);font-weight:700;margin-top:8px">Próximo feriado: ${esc(nextHol.name)}, ${dm(nextHol.date)} (${nextHol.weekday})${nextHol.kind === 'prolongado' ? ' · feriadão!' : nextHol.kind === 'ponte' ? ` · dá ponte em ${dm(nextHol.bridge)}` : ''}${nextHol.inDays === 0 ? ' · hoje' : ` · em ${nextHol.inDays} dias`}</div>` : ''}</div>
+    ${hid('MENSAGEM') ? '' : `<div class="card tight tap" data-act="tab" data-tab="agenda"><div>${esc(P.moodMessage(now, bank, s.workedMinutes, s.expectedMinutes, s.punches.length, !!s.openSince))}</div>
+      ${nextHol ? `<div class="small" style="color:var(--primary);font-weight:700;margin-top:8px">Próximo feriado: ${esc(nextHol.name)}, ${dm(nextHol.date)} (${nextHol.weekday})${nextHol.kind === 'prolongado' ? ' · feriadão!' : nextHol.kind === 'ponte' ? ` · dá ponte em ${dm(nextHol.bridge)}` : ''}${nextHol.inDays === 0 ? ' · hoje' : ` · em ${nextHol.inDays} dias`}</div>` : ''}</div>`}
 
     ${lastRead ? `<div class="card"><div class="h3">Confira o horário lido</div>
       <div class="big" style="color:${typeColor(lastRead.type)}">${typeLabel(lastRead.type)} de ${dm(L.dateOf(lastRead.dateTime))} às ${hmOf(lastRead.dateTime)}</div>
@@ -190,14 +193,16 @@ function homeView() {
       ${(ap().focus || 'RELOGIO') !== 'BOTAO' ? `<button class="btn white block" style="margin-top:18px" data-act="punch">${icon('punch')} Bater ponto · ${typeLabel(suggested)}</button>` : ''}
     </div>
 
-    <div class="grid2">
-      <div class="tile" data-act="tab" data-tab="banco"><div class="label">Banco de horas</div><div class="v ${signClass(bank)}">${fmt(bank)}</div><div class="xs muted">até ontem</div></div>
-      <div class="tile" data-act="tab" data-tab="banco"><div class="label">Esta semana</div><div class="v">${dur(week.reduce((a, d) => a + d.workedMinutes, 0))}</div><div class="xs muted">de ${dur(week.reduce((a, d) => a + d.expectedMinutes, 0))}</div></div>
-    </div>
+    ${next.length && !hid('PROXIMOS') ? nextCard(next, extraGoal) : ''}
 
-    <div class="card tap" data-act="tab" data-tab="banco">${goal && plan ? goalBlock(goal, plan)
+    ${hid('RESUMO') ? '' : `<div class="grid2">
+      <div class="tile" data-act="tab" data-tab="banco"><div class="label">Banco agora</div><div class="v ${signClass(live)}">${fmt(live)}</div><div class="xs muted">${live !== bank ? `até ontem ${fmt(bank)} · hoje ${fmt(live - bank)}` : s.openSince && s.expectedMinutes > s.workedMinutes ? `faltam ${dur(s.expectedMinutes - s.workedMinutes)} hoje` : 'até ontem'}</div></div>
+      <div class="tile" data-act="tab" data-tab="banco"><div class="label">Esta semana</div><div class="v">${dur(week.reduce((a, d) => a + d.workedMinutes, 0))}</div><div class="xs muted">de ${dur(week.reduce((a, d) => a + d.expectedMinutes, 0))}</div></div>
+    </div>`}
+
+    ${hid('META') ? '' : `<div class="card tap" data-act="${goal ? 'tab' : 'goal'}" data-tab="banco">${goal && plan ? goalBlock(goal, plan) + `<div class="row" style="margin-top:8px"><button class="link" data-act="goal">Alterar meta</button><button class="link" data-act="strategies">Dias de extra</button></div>`
       : `<div class="row">${icon('flag', 'color:var(--primary)')}<div class="grow"><div class="h3">Criar meta de banco</div>
-         <div class="small muted">Ex.: zerar o banco até o fim do mês. O app diz quanto de extra fazer por dia.</div></div></div>`}</div>
+         <div class="small muted">Ex.: zerar o banco até o fim do mês. O app diz quanto de extra fazer por dia.</div></div></div>`}</div>`}
 
     ${s.dayType ? `<div class="card row"><div class="grow"><div class="h3">Hoje: ${L.DAY_TYPES[s.dayType].label}</div>
       <div class="small muted">${L.DAY_TYPES[s.dayType].countsExpected ? 'A jornada do dia é descontada do banco.' : 'Sem jornada hoje; horas trabalhadas viram crédito.'}</div></div>
@@ -205,10 +210,21 @@ function homeView() {
 
     ${isDoubleEligible(t, s.dayType) || s.holiday || s.doubled ? doubledToggle(t, s.doubled) : ''}
 
-    <div class="card"><div class="row"><div class="h3 grow">Marcações de hoje</div><button class="link" data-act="markSheet" data-date="${t}">Marcar dia</button></div>
+    ${hid('MARCACOES') ? '' : `<div class="card"><div class="row"><div class="h3 grow">Marcações de hoje</div><button class="link" data-act="markSheet" data-date="${t}">Marcar dia</button></div>
       ${s.punches.length ? timeline(s.punches) + (s.incomplete ? '<div class="small neg" style="margin-top:6px">Há uma marcação sem par. Confira entradas e saídas.</div>' : '')
-        : '<div class="center muted" style="padding:20px 0">Nenhum ponto hoje.<br>Bata o ponto no relógio e fotografe o comprovante.</div>'}</div>
+        : '<div class="center muted" style="padding:20px 0">Nenhum ponto hoje.<br>Bata o ponto no relógio e fotografe o comprovante.</div>'}</div>`}
   </div>`;
+}
+
+/** Próximos pontos de hoje: jornada normal e o sugerido (com o extra da meta). */
+function nextCard(next, extra) {
+  const hasSug = next.some((x) => x.suggested !== null);
+  const col = (m) => (m === null ? '' : L.hm(((m % 1440) + 1440) % 1440));
+  return `<div class="card"><div class="row"><div class="h3 grow">Próximos pontos</div>${hasSug ? `<span class="xs accent-ink">meta +${dur(extra)}</span>` : ''}</div>
+    <div class="np ${hasSug ? 'two' : ''}"><div class="label"></div><div class="label">Jornada</div>${hasSug ? '<div class="label">Sugerido</div>' : ''}
+    ${next.map((x) => `<div class="np-l"><span class="dot" style="background:${x.kind === 'ENTRADA' || x.kind === 'VOLTA' ? 'var(--entrada)' : 'var(--saida)'}"></span>${x.label}</div>
+      <div class="np-t">${col(x.normal)}</div>${hasSug ? `<div class="np-t" style="color:var(--primary)">${x.suggested !== null ? col(x.suggested) : '–'}</div>` : ''}`).join('')}</div>
+    <div class="xs muted" style="margin-top:6px">Conta ${dur(cfg().lunch || 0)} de almoço. Muda sozinho conforme você bate o ponto.</div></div>`;
 }
 
 /** O que fica em destaque no cartão principal (Ajustes › Aparência). */
@@ -228,6 +244,80 @@ function heroBlock(focus, now, bank, s, f, suggested) {
   return `<div class="clock" style="margin-top:10px" data-clock>${now.slice(11, 16)}<small>:${String(new Date().getSeconds()).padStart(2, '0')}</small></div>`;
 }
 
+/** Dias exatos de extra: calendário até o prazo da meta; cada dia com horas fixas ou "automático". */
+function customDaysBlock(goal, bank, t, c, o) {
+  o.days = o.days || { ...(strategy().days || {}) };
+  const days = o.days;
+  const strat = { even: false, days };
+  const plan = P.strategyPlan(goal, strat, bank, t, c, data.marks);
+  const targets = plan.targets || {};
+  const months = [];
+  for (let ym = t.slice(0, 7); ym <= goal.deadline.slice(0, 7) && months.length < 3; ) {
+    months.push(ym);
+    const [y, m] = ym.split('-').map(Number);
+    ym = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+  }
+  const cal = (ym) => {
+    const first = `${ym}-01`, n = L.daysInMonth(ym), lead = L.weekdayIndex(first);
+    let cells = ['S', 'T', 'Q', 'Q', 'S', 'S', 'D'].map((w) => `<div class="wd">${w}</div>`).join('') + '<div></div>'.repeat(lead);
+    for (let k = 1; k <= n; k++) {
+      const d = `${ym}-${String(k).padStart(2, '0')}`;
+      const ok = d >= t && d <= goal.deadline;
+      const on = d in days;
+      cells += ok ? `<button class="c ${on ? (days[d] > 0 ? 'fix' : 'auto') : ''} ${L.weekdayIndex(d) >= 5 ? 'we' : ''}" data-act="custDay" data-d="${d}">${k}${on ? `<small>${dur(targets[d] || 0)}</small>` : ''}</button>`
+        : `<div class="c future">${k}</div>`;
+    }
+    return `<div class="label" style="margin-top:10px">${monthLabel(ym)}</div><div class="cal pick">${cells}</div>`;
+  };
+  const sundays = [];
+  for (let d = t; d <= goal.deadline; d = L.addDays(d, 1)) if (L.weekdayIndex(d) === 6) sundays.push(d);
+  const sel = Object.keys(days).filter((d) => d >= t).sort();
+  const txt = !sel.length ? 'Toque nos dias em que quer fazer extra.'
+    : plan.reached ? 'Meta já atingida.' : plan.shortfall ? `Faltariam ${dur(plan.shortfall)}: marque mais dias ou aumente as horas fixas.`
+    : plan.surplus ? `Passa da meta em ${dur(plan.surplus)}.` : 'Esses dias cobrem a meta.';
+  return `<div class="h3" style="margin-top:18px">Escolher os dias exatos</div>
+    <div class="small muted">Toque no dia para marcar. Com horas fixas o dia fica com elas; no automático o app divide o que faltar entre esses dias. Domingos e feriados valem em dobro.</div>
+    ${sundays.length ? `<div class="label" style="margin-top:10px">Um domingo no mês</div><div class="chips">${sundays.slice(0, 8).map((d) => `<button class="chip ${d in days ? 'on' : ''}" data-act="custDay" data-d="${d}">${dm(d)}</button>`).join('')}</div>` : ''}
+    ${months.map(cal).join('')}
+    ${sel.map((d) => `<div class="row" style="padding:4px 0"><div class="grow"><b>${shortLabel(d)}</b><div class="xs muted">${days[d] > 0 ? 'horas fixas' : `automático: ${dur(targets[d] || 0)}`}</div></div><div class="stepper">
+      <button class="icon-btn" data-act="custDayStep" data-d="${d}" data-v="-30">${icon('minus')}</button><div class="val">${days[d] > 0 ? dur(days[d]) : 'auto'}</div>
+      <button class="icon-btn" data-act="custDayStep" data-d="${d}" data-v="30">${icon('plus')}</button></div></div>`).join('')}
+    <div class="h3" style="color:var(--primary);margin-top:6px">${txt}</div>
+    <button class="btn block" style="margin-top:10px" data-act="useDays" ${sel.length ? '' : 'disabled'}>Usar os dias marcados</button>`;
+}
+
+/** Redução da jornada (42 h e depois 40 h): a jornada nova passa a valer sozinha na data. */
+function reductionCard() {
+  const ph = data.settings.phases || [];
+  const tot = (w) => dur(w.reduce((a, b) => a + b, 0));
+  return `<div class="card tap" data-act="reduction"><div class="h3">Redução da jornada</div>
+    ${ph.length ? ph.map((p) => `<div class="small" style="margin-top:4px"><b>${esc(p.label)}</b> a partir de ${dmy(p.from)} · ${tot(p.weekly)} por semana</div>`).join('')
+      : `<div class="small muted" style="margin-top:4px">A jornada vai para 42 h em ${dmy(L.DATE_42)} e 40 h depois (estimado ${dmy(L.DATE_40)}). Monte como a empresa vai fazer e o app troca sozinho na data.</div>`}
+    <div class="link" style="margin-top:6px">${ph.length ? 'Alterar' : 'Organizar'}</div></div>`;
+}
+
+function reductionSheet(o) {
+  const st = o.stages, cur = data.settings.weekly, times = remSettings().punchTimes || [];
+  const stage = (k, i) => {
+    const x = st[i], prev = i === 0 ? cur : st[0].on ? st[0].plan.weekly : cur;
+    x.plan = L.reductionPlan(prev, x.target, x.method, x.days, i === 0 ? times : (st[0].plan.times || times));
+    const days = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+    return `<div class="card" style="margin-top:10px"><label class="check" style="margin:0"><input type="checkbox" data-change="redOn" data-i="${i}" ${x.on ? 'checked' : ''}><div><b>${x.target / 60} h por semana</b></div></label>
+      ${x.on ? `<label class="field" style="margin-top:8px"><span>A partir de</span><input type="date" id="red-date-${i}" value="${x.from}"></label>
+      <div class="label" style="margin-top:8px">Como a empresa vai reduzir</div>
+      <div class="chips">${Object.entries(L.REDUCTION_METHODS).map(([m, l]) => `<button class="chip ${x.method === m ? 'on' : ''}" data-act="redMethod" data-i="${i}" data-v="${m}">${l}</button>`).join('')}</div>
+      <div class="label" style="margin-top:8px">${x.method === 'FOLGA_DIA' ? 'Dia de folga' : 'Em quais dias (nenhum = todos)'}</div>
+      <div class="chips">${days.map((d, k) => prev[k] > 0 ? `<button class="chip ${x.days.includes(k) ? 'on' : ''}" data-act="redDay" data-i="${i}" data-v="${k}">${d}</button>` : '').join('')}</div>
+      <div class="small" style="margin-top:8px">${days.map((d, k) => x.plan.weekly[k] ? `${d} ${dur(x.plan.weekly[k])}` : '').filter(Boolean).join(' · ')}</div>
+      ${x.plan.times ? `<div class="xs muted">Lembretes passam para ${x.plan.times.join(' · ')}</div>` : ''}` : ''}</div>`;
+  };
+  return sheet(`<div class="h2">Redução da jornada</div>
+    <div class="small muted">Hoje: ${dur(cur.reduce((a, b) => a + b, 0))} por semana. As datas seguem a lei (podem mudar); a empresa pode adiantar.</div>
+    ${stage('42', 0)}${stage('40', 1)}
+    <button class="btn block" style="margin-top:14px;height:54px" data-act="redSave">Salvar</button>
+    ${(data.settings.phases || []).length ? '<button class="btn danger block" data-act="redClear">Remover etapas</button>' : ''}`);
+}
+
 function appearanceCard() {
   const a = ap();
   return `<div class="card"><div class="h3">Aparência</div>
@@ -241,6 +331,10 @@ function appearanceCard() {
     <div class="label" style="margin-top:12px">Tema</div>
     <div class="chips" style="margin-top:6px">${TH.MODES.map(([k, l]) => `<button class="chip ${a.mode === k ? 'on' : ''}" data-act="apMode" data-v="${k}" ${a.accent === 'PRETO' && k !== 'ESCURO' ? 'disabled style="opacity:.4"' : ''}>${l}</button>`).join('')}</div>
     ${a.accent === 'PRETO' ? '<div class="xs muted" style="margin-top:4px">Preto black usa sempre o tema escuro.</div>' : ''}
+    <div class="label" style="margin-top:12px">Tamanho do texto</div>
+    <div class="chips" style="margin-top:6px">${TH.TEXT_SIZES.map(([k, l]) => `<button class="chip ${(a.textSize || 'NORMAL') === k ? 'on' : ''}" data-act="apText" data-v="${k}">${l}</button>`).join('')}</div>
+    <div class="label" style="margin-top:12px">Cartões da tela Hoje</div>
+    <div class="chips" style="margin-top:6px">${TH.HOME_CARDS.map(([k, l]) => `<button class="chip ${(a.hidden || []).includes(k) ? '' : 'on'}" data-act="apCard" data-v="${k}">${l}</button>`).join('')}</div>
     <div class="label" style="margin-top:12px">Destaque da tela Hoje</div>
     <div class="chips" style="margin-top:6px">${TH.FOCUS.map(([k, l]) => `<button class="chip ${(a.focus || 'RELOGIO') === k ? 'on' : ''}" data-act="apFocus" data-v="${k}">${l}</button>`).join('')}</div>
     ${a.focus === 'MENSAGEM' ? `<label class="field" style="margin-top:10px"><span>Sua frase (até 80 letras)</span><input id="ap-msg" maxlength="80" enterkeyhint="done" value="${esc(a.message || '')}" placeholder="Ex.: Foco na viagem de dezembro!" style="font-size:16px"></label>
@@ -360,12 +454,12 @@ function bankView() {
   const adjs = data.adjustments.filter((a) => !cp || a.referenceDate > cp.date).sort((a, b) => b.referenceDate.localeCompare(a.referenceDate));
   return `<div class="stack">
     <div class="h1">Banco de horas</div>
-    <div class="brand"><div class="label" style="color:rgba(255,255,255,.75)">Saldo atual</div>
-      <div style="font-size:46px;font-weight:800;letter-spacing:-1px">${fmt(bank)}</div>
-      <div class="small muted">${cp ? `Saldo de ${fmt(cp.minutes)} em ${dm(cp.date)} + dias seguintes até ontem` : 'Soma de todos os dias até ontem, com ajustes'}</div>
-      ${ts.punches.length ? `<div class="accent" style="margin-top:6px;font-weight:700">Hoje até agora: ${fmt(ts.workedMinutes - ts.expectedMinutes)}</div>` : ''}
+    <div class="brand"><div class="label" style="color:rgba(255,255,255,.75)">Saldo agora</div>
+      <div style="font-size:46px;font-weight:800;letter-spacing:-1px">${fmt(bank + L.liveDelta(ts, c, now))}</div>
+      <div class="small muted">Até ontem ${fmt(bank)}${cp ? ` (saldo de ${fmt(cp.minutes)} em ${dm(cp.date)} + dias seguintes)` : ''}${L.liveDelta(ts, c, now) ? ` · hoje ${fmt(L.liveDelta(ts, c, now))}` : ''}</div>
+      ${ts.punches.length && ts.workedMinutes < ts.expectedMinutes && !L.liveDelta(ts, c, now) ? `<div class="accent" style="margin-top:6px;font-weight:700">Hoje: faltam ${dur(ts.expectedMinutes - ts.workedMinutes)} para fechar a jornada</div>` : ''}
       <button class="btn ghost" style="margin-top:16px" data-act="adjust">${icon('sliders')} Editar saldo</button></div>
-    <div class="card">${goal && plan ? goalBlock(goal, plan) + `<div class="row" style="margin-top:8px"><button class="link" data-act="strategies">Estratégias</button><button class="link" data-act="goal">Alterar meta</button><button class="link neg" data-act="removeGoal">Remover</button></div>`
+    <div class="card">${goal && plan ? goalBlock(goal, plan) + `<div class="row" style="margin-top:8px"><button class="link" data-act="strategies">Estratégias e dias de extra</button><button class="link" data-act="goal">Alterar meta</button><button class="link neg" data-act="removeGoal">Remover</button></div>`
       : `<div class="h3">Meta de banco de horas</div><div class="small muted" style="margin-top:4px">Defina o saldo que quer ter e até quando. O app calcula quanto de extra fazer por dia e mostra o horário de saída para chegar lá.</div>
          <button class="btn" style="margin-top:12px" data-act="goal">${icon('flag')} Criar meta</button>`}</div>
     ${cp ? `<div class="card tight row"><div class="grow"><div class="label">Saldo inicial</div>
@@ -458,6 +552,7 @@ function settingsView() {
       <label class="field" style="margin-top:12px"><span>Primeiro nome</span><input id="pf-name" maxlength="30" autocapitalize="words" enterkeyhint="done" value="${esc(st.name)}" style="font-size:16px"></label>
       <div style="text-align:right"><button class="link" data-act="saveProfile">Salvar nome</button></div></div>
     ${appearanceCard()}
+    ${reductionCard()}
     <div class="card"><div class="h3">Como você trabalha</div><div class="small muted">Escolha o que aparece no app.</div>
       <div class="chips" style="margin-top:8px">${[['CLT', 'Carteira assinada (ponto)'], ['APPS', 'Apps de corrida/entrega'], ['AMBOS', 'Os dois']].map(([k, l]) => `<button class="chip ${(st.workMode || 'CLT') === k ? 'on' : ''}" data-act="workMode" data-v="${k}">${l}</button>`).join('')}</div></div>
     <div class="card"><div class="h3">Escala do trabalho</div><div class="small muted">Recebeu um link de escala do patrão? Abra o link no celular e o app ajusta jornada, folgas e lembretes. Organiza uma equipe? <a class="link" href="escalas.html">Monte a escala aqui</a>.</div></div>
@@ -665,6 +760,7 @@ function overlayView() {
         <div class="action" data-act="espFiles"><div class="badge" style="background:color-mix(in srgb, var(--negative) 16%, transparent);color:var(--negative)">${icon('file')}</div><div class="grow"><div class="h3">PDF ou fotos</div><div class="small muted">PDF é o mais preciso. Pode escolher várias fotos.</div></div></div>
         <div class="action" data-act="espCamera"><div class="badge" style="background:var(--primary-soft);color:var(--primary)">${icon('camera')}</div><div class="grow"><div class="h3">Fotografar agora</div><div class="small muted">Foto reta, nítida e sem reflexo</div></div></div></div>`);
     case 'espReview': return espReviewView(o);
+    case 'reduction': return reductionSheet(o);
     case 'strategy': {
       const goal = data.settings.goal;
       if (!goal) return '';
@@ -683,7 +779,8 @@ function overlayView() {
         ${step('sat', 'Sábados', 60)}${step('sun', 'Domingos (valem 100%)', 60)}${step('alt', 'Extra seg/qua/sex', 30)}
         <label class="check"><input type="checkbox" data-change="custEven" ${cs.even ? 'checked' : ''}><div>Dividir o resto nos dias úteis</div></label>
         <div class="h3" style="color:var(--primary)">${pvText}</div>
-        <button class="btn block" style="margin-top:10px" data-act="useCustom">Usar esta combinação</button>`);
+        <button class="btn block" style="margin-top:10px" data-act="useCustom">Usar esta combinação</button>
+        ${customDaysBlock(goal, bank, t, c, o)}`);
     }
     case 'addHoliday':
       return sheet(`<div class="h2">Novo feriado</div>
@@ -727,19 +824,24 @@ function espReviewView(o) {
         ${count('different') ? pill(`${count('different')} diferentes`, 'var(--saida)') : ''}${count('onlyInApp') ? pill(`${count('onlyInApp')} só no app`, 'var(--negative)') : ''}
         ${count('odd') ? pill(`${count('odd')} dias incompletos no espelho`, 'var(--negative)') : ''}</div>
       ${unread.length ? `<div class="notice" style="background:color-mix(in srgb, var(--saida) 14%, transparent)">${icon('info', 'color:var(--saida);flex:none')}<div>Não consegui ler ${unread.length} dia(s): ${unread.slice(0, 8).map(dm).join(', ')}${unread.length > 8 ? '…' : ''}. Esses dias não foram conferidos. O PDF ou uma foto mais nítida resolve.</div></div>` : ''}
-      ${esp.companyBank !== null ? `<div class="card"><div class="h3">Banco de horas</div><div class="grid2" style="margin-top:8px">
-        <div><div class="label">Na empresa</div><div class="big ${signClass(esp.companyBank)}">${fmt(esp.companyBank)}</div></div>
-        <div><div class="label">No app (até ${dm(esp.end)})</div><div class="big ${signClass(appBank)}">${fmt(appBank)}</div></div></div>
-        ${esp.companyBank !== appBank ? `<label class="check" style="margin-top:6px"><input type="checkbox" data-change="espBank" ${o.matchBank ? 'checked' : ''}><div><div style="font-weight:800;color:var(--primary)">Igualar meu banco ao da empresa</div><div class="small muted">O saldo da empresa vira o saldo inicial em ${dm(esp.end)}.</div></div></label>` : ''}</div>` : ''}
+      ${o.cp ? `<div class="card"><div class="h3">Banco de horas da empresa</div>
+        ${o.cp.open ? `<div class="small muted" style="margin-top:4px">O banco deste espelho ainda não foi fechado (débito e crédito zerados). Uso o saldo de antes do dia ${dm(esp.start)}.</div>` : ''}
+        <div class="grid2" style="margin-top:8px">
+        <div><div class="label">Empresa em ${dm(o.cp.date)}</div><div class="big ${signClass(o.cp.minutes)}">${fmt(o.cp.minutes)}</div></div>
+        <div><div class="label">App em ${dm(o.cp.date)}</div><div class="big ${signClass(o.cpApp)}">${fmt(o.cpApp)}</div></div></div>
+        ${o.cp.minutes !== o.cpApp ? `<label class="check" style="margin-top:6px"><input type="checkbox" data-change="espBank" ${o.matchBank ? 'checked' : ''}><div><div style="font-weight:800;color:var(--primary)">Usar o saldo da empresa</div><div class="small muted">Vira o saldo inicial em ${dm(o.cp.date)}; os dias seguintes continuam contando pelo app.</div></div></label>` : '<div class="small pos" style="margin-top:6px">O saldo bate com o do app.</div>'}</div>` : ''}
+      ${esp.days.some((d) => d.future) ? `<div class="small muted">Dias a partir da emissão (${dm(esp.issued || esp.end)}) ainda não estavam fechados no espelho: não marquei falta neles.</div>` : ''}
       ${problems.length ? problems.map((d) => `<div class="card"><div class="h3">${shortLabel(d.date)}</div>
-        <div class="small muted">Espelho: ${d.espelho.marks.map(L.hm).join(' · ') || esc(d.espelho.note || 'sem marcações')}</div>
-        <div class="small muted">App: ${d.app.map((p) => hmOf(p.dateTime)).join(' · ') || 'sem marcações'}</div>
+        <div class="esp-cmp"><div><div class="label">Espelho (empresa)</div><div class="esp-t">${d.espelho.marks.map(L.hm).join(' · ') || esc(d.espelho.holiday || d.espelho.note || 'sem marcações')}</div></div>
+          <div><div class="label">No app</div><div class="esp-t muted">${d.app.map((p) => hmOf(p.dateTime)).join(' · ') || 'sem marcações'}</div></div></div>
+        ${d.espelho.fixed ? `<div class="xs muted">Li ${d.espelho.marksRead.map(L.hm).join(' · ')} e corrigi pelo total do dia (${dur(d.espelho.totals.find((t) => t) || 0)}).</div>` : ''}
         <div style="margin-top:6px">${d.issues.map((i) => {
           if (i.kind === 'missing') return check(i, `Inserir ${typeLabel(i.type).toLowerCase()} ${L.hm(i.time)}`, 'Está no espelho e falta no app', typeColor(i.type));
           if (i.kind === 'different') return check(i, `Corrigir ${hmOf(i.punch.dateTime)} → ${L.hm(i.time)}${i.punch.type !== i.type ? ` (${typeLabel(i.type).toLowerCase()})` : ''}`,
             i.punch.source === 'PHOTO' ? 'Atenção: no app veio de um comprovante; confira antes de mudar' : 'Horário diferente do espelho', typeColor(i.type));
           if (i.kind === 'onlyInApp') return check(i, `Excluir ${hmOf(i.punch.dateTime)} do app`, i.punch.source === 'PHOTO' ? 'Não está no espelho, mas você tem o comprovante: leve ao RH' : 'Não está no espelho da empresa', 'var(--negative)');
-          if (i.kind === 'mark') return check(i, `Marcar o dia como ${L.DAY_TYPES[i.type].label}`, i.type === 'FALTA' ? 'Espelho: ausente. Desconta a jornada do banco.' : `Espelho: ${esc(d.espelho.note || '')}`, 'var(--primary)');
+          if (i.kind === 'mark') return check(i, `Marcar o dia como ${L.DAY_TYPES[i.type].label}`, i.type === 'FALTA' ? 'Espelho: ausente. Desconta a jornada do banco.' : `Espelho: ${esc(i.name || d.espelho.note || '')}`, 'var(--primary)');
+          if (i.kind === 'unsure') return `<div class="notice" style="background:color-mix(in srgb, var(--saida) 14%, transparent)">${icon('info', 'color:var(--saida);flex:none')}<div>Os horários lidos não fecham com o total do dia no espelho. Confira este dia antes de aplicar.</div></div>`;
           return `<div class="notice" style="background:color-mix(in srgb, var(--negative) 12%, transparent)">${icon('info', 'color:var(--negative);flex:none')}<div>O espelho tem ${i.count} marcação(ões) neste dia: falta uma batida no registro da empresa.</div></div>`;
         }).join('')}</div></div>`).join('')
         : '<div class="notice" style="background:color-mix(in srgb, var(--positive) 14%, transparent)">Tudo confere! Os dias lidos batem com o seu histórico.</div>'}
@@ -839,7 +941,7 @@ function checkProfile(readName) {
   return L.sameName(st.name, readName) ? null : 'O nome no comprovante parece ser de outra pessoa';
 }
 
-async function handlePhoto(file) {
+async function handlePhoto(file, fromCamera = false) {
   const fallbackDate = ui.photoDate || null;
   ui.photoDate = null;
   loading('Lendo o comprovante...');
@@ -848,14 +950,15 @@ async function handlePhoto(file) {
   const r = res?.receipt || {};
   if (!r.date && fallbackDate && r.time !== null && r.time !== undefined) r.date = fallbackDate;
   const readOk = !!(r.date && r.time !== null && r.time !== undefined);
-  const review = !readOk || res?.uncertain;
+  const suspect = readOk ? L.suspiciousRead(r.date, r.time, nowDT(), fromCamera) : null;
+  const review = !readOk || res?.uncertain || !!suspect;
   // Sem leitura não há como tarjar: nesse caso a foto não é guardada.
   // Sem "guardar foto", a foto tarjada fica só até conferir (para poder marcar na foto).
   const temp = data.settings.keepPhotos === false;
   const photoBlob = temp && !review ? null : res?.photoBlob;
   const photoId = photoBlob ? await S.putPhoto(photoBlob) : null;
   loading(null);
-  if (readOk && !res?.uncertain) {
+  if (readOk && !res?.uncertain && !suspect) {
     const dt = L.makeDT(r.date, r.time);
     const otherDay = fallbackDate && fallbackDate !== r.date ? `O comprovante é de ${dm(r.date)}, não do dia escolhido: salvei na data do comprovante.` : null;
     if (r.nsr && data.punches.some((p) => p.nsr === r.nsr && p.dateTime === dt)) {
@@ -880,6 +983,7 @@ async function handlePhoto(file) {
     d.photoId = photoId; d.nsr = r.nsr || null; d.tempPhoto = temp && !!photoId; d.ocrBox = res?.box || null;
     ui.draftLines = res?.lines || [];
     openOverlay({ kind: 'edit', entry: d, type: d.type, message: !res ? 'Não consegui usar o leitor de texto (na primeira vez é preciso internet). Digite o horário.'
+      : suspect ? suspect
       : readOk ? 'Confira o horário: ele está num lugar diferente do que costuma estar nos seus comprovantes.'
       : 'Não consegui ler a data e a hora. Confira, ou toque em "Marcar na foto" para mostrar onde elas ficam.' });
   }
@@ -1015,6 +1119,12 @@ function gigView() {
   </div>`;
 }
 
+/** Horários habituais que valem na data (a etapa da redução pode ter trocado). */
+function activeTimes(date) {
+  const ph = [...(data.settings.phases || [])].sort((a, b) => a.from.localeCompare(b.from)).filter((p) => p.from <= date && p.punchTimes).pop();
+  return ph ? ph.punchTimes : (remSettings().punchTimes || []);
+}
+
 function remSettings() {
   if (!data.settings.reminders) data.settings.reminders = { punchTimes: ['07:30', '12:00', '13:00', '17:30'], punchLead: 10, holidayDaysBefore: 30, punch: true, holidays: true, monthly: true };
   return data.settings.reminders;
@@ -1104,12 +1214,14 @@ async function handleEspelho(files) {
   if (!files.length) return;
   try {
     loading('Lendo o espelho...');
-    const esp = await readEspelho(files, loading);
+    const esp = await readEspelho(files, loading, today());
     loading(null);
     if (!esp.days.length) { toast('Não encontrei a tabela do espelho. Tente o PDF ou uma foto mais reta e nítida.'); return; }
     const days = L.compareEspelho(esp, byDate(), data.marks);
     const appBank = L.bank(byDate(), data.marks, cfg(), data.adjustments, data.settings.checkpoint, L.addDays(esp.end, 1), esp.end);
-    openOverlay({ kind: 'espReview', esp, days, appBank, matchBank: false, index: {} });
+    const cp = L.companyCheckpoint(esp);
+    const cpApp = cp ? L.bank(byDate(), data.marks, cfg(), data.adjustments, data.settings.checkpoint, L.addDays(cp.date, 1), cp.date) : null;
+    openOverlay({ kind: 'espReview', esp, days, appBank, cp, cpApp, matchBank: false, index: {} });
   } catch (e) {
     console.error(e); loading(null);
     toast('Não consegui ler o arquivo. Verifique a internet na primeira vez e tente de novo.');
@@ -1123,16 +1235,17 @@ function applyEspelho(o) {
     if (i.kind === 'missing') data.punches.push({ id: S.newId(), dateTime: L.makeDT(i.date, i.time), type: i.type, source: 'MANUAL_PUNCH', note: 'Inserido pela conferência do espelho', photoId: null });
     else if (i.kind === 'different') { const p = findPunch(i.punch.id); if (p) { p.dateTime = L.makeDT(i.date, i.time); p.type = i.type; } }
     else if (i.kind === 'onlyInApp') data.punches = data.punches.filter((p) => p.id !== i.punch.id);
-    else if (i.kind === 'mark') setMark(i.date, { type: i.type });
+    else if (i.kind === 'mark') setMark(i.date, { type: i.type, ...(i.name ? { note: i.name } : {}) });
     n++;
   }
-  const company = o.esp.companyBank;
-  if (o.matchBank && company !== null) {
-    const cp = data.settings.checkpoint;
-    if (!cp || cp.date <= o.esp.end) data.settings.checkpoint = { date: o.esp.end, minutes: company };
+  const cp = o.cp;
+  if (o.matchBank && cp) {
+    const cur = data.settings.checkpoint;
+    // Saldo inicial da empresa; se já houver um saldo inicial mais novo, lança só a diferença como ajuste.
+    if (!cur || cur.date <= cp.date) data.settings.checkpoint = { date: cp.date, minutes: cp.minutes };
     else {
-      const delta = company - L.bank(byDate(), data.marks, cfg(), data.adjustments, cp, L.addDays(o.esp.end, 1), o.esp.end);
-      if (delta) data.adjustments.push({ id: S.newId(), referenceDate: o.esp.end, minutesDelta: delta, reason: 'Igualado ao banco do espelho da empresa' });
+      const delta = cp.minutes - L.bank(byDate(), data.marks, cfg(), data.adjustments, cur, L.addDays(cp.date, 1), cp.date);
+      if (delta) data.adjustments.push({ id: S.newId(), referenceDate: cp.date, minutesDelta: delta, reason: 'Igualado ao banco do espelho da empresa' });
     }
     n++;
   }
@@ -1163,7 +1276,7 @@ const actions = {
     }
     if (entry.tempPhoto) { S.deletePhoto(entry.photoId); entry = { ...entry, photoId: null, ocrBox: null, tempPhoto: false }; }
     const i = data.punches.findIndex((p) => p.id === entry.id);
-    if (i >= 0) data.punches[i] = entry; else { data.punches.push(entry); checkProfile(entry); }
+    if (i >= 0) data.punches[i] = entry; else data.punches.push(entry);
     if (data.lastReadId === entry.id) data.lastReadId = null;
     save(); ui.overlay = null; render();
   },
@@ -1310,7 +1423,10 @@ const actions = {
     data.settings.strategy = g.strat; save(); ui.overlay = null; render(); toast('Estratégia escolhida');
   },
   custStep: (d) => { const cs = ui.overlay.custom; cs[d.k] = Math.max(0, Math.min(600, (cs[d.k] || 0) + Number(d.d))); renderOverlay(); },
-  useCustom: () => { data.settings.strategy = { ...ui.overlay.custom }; save(); ui.overlay = null; render(); toast('Estratégia escolhida'); },
+  custDay: (d) => { const days = ui.overlay.days; if (d.d in days) delete days[d.d]; else days[d.d] = 0; renderOverlay(); },
+  custDayStep: (d) => { const days = ui.overlay.days; days[d.d] = Math.max(0, Math.min(720, (days[d.d] || 0) + Number(d.v))); renderOverlay(); },
+  useDays: () => { data.settings.strategy = { even: false, days: { ...ui.overlay.days } }; save(); ui.overlay = null; render(); toast('Dias de extra salvos'); },
+  useCustom: () => { const { days, ...rest } = ui.overlay.custom; data.settings.strategy = rest; save(); ui.overlay = null; render(); toast('Estratégia escolhida'); },
   addHoliday: () => openOverlay({ kind: 'addHoliday' }),
   saveHoliday: () => {
     const name = document.getElementById('hol-name').value.trim(), date = document.getElementById('hol-date').value;
@@ -1325,10 +1441,26 @@ const actions = {
   remLead: (d) => { remSettings().punchLead = Number(d.v); save(); renderApp(); },
   remHolDays: (d) => { remSettings().holidayDaysBefore = Number(d.v); save(); renderApp(); },
   exportIcs: () => shareOrDownload(new Blob([buildIcs()], { type: 'text/calendar' }), 'pontofoto-lembretes.ics', 'Lembretes Ponto Foto'),
+  reduction: () => {
+    const ph = data.settings.phases || [];
+    const mk = (target, from, i) => { const p = ph[i]; return { on: !!p || !ph.length, target, from: p ? p.from : from, method: p?.method || 'SAIR_CEDO', days: p?.days || [] }; };
+    openOverlay({ kind: 'reduction', stages: [mk(42 * 60, L.DATE_42, 0), mk(40 * 60, L.DATE_40, 1)] });
+  },
+  redMethod: (d) => { const x = ui.overlay.stages[d.i]; x.method = d.v; x.days = []; renderOverlay(); },
+  redDay: (d) => { const x = ui.overlay.stages[d.i], k = Number(d.v); x.days = x.method === 'FOLGA_DIA' ? [k] : x.days.includes(k) ? x.days.filter((y) => y !== k) : [...x.days, k]; renderOverlay(); },
+  redSave: () => {
+    const st = ui.overlay.stages;
+    st.forEach((x, i) => { const el = document.getElementById(`red-date-${i}`); if (el && el.value) x.from = el.value; });
+    data.settings.phases = st.filter((x) => x.on).map((x) => ({ from: x.from, label: `${x.target / 60} h`, weekly: x.plan.weekly, punchTimes: x.plan.times, method: x.method, days: x.days }));
+    save(); ui.overlay = null; render(); toast('Etapas salvas: o app troca a jornada sozinho na data');
+  },
+  redClear: () => { data.settings.phases = []; save(); ui.overlay = null; render(); toast('Etapas removidas'); },
   apStyle: (d) => setAp({ style: d.v }),
   apAccent: (d) => setAp({ accent: d.v, ...(d.v === 'PRETO' ? { mode: 'ESCURO' } : {}) }),
   apMode: (d) => setAp({ mode: d.v }),
   apFocus: (d) => setAp({ focus: d.v }),
+  apText: (d) => setAp({ textSize: d.v }),
+  apCard: (d) => { const h = new Set(ap().hidden || []); if (h.has(d.v)) h.delete(d.v); else h.add(d.v); setAp({ hidden: [...h] }); },
   apMsg: () => { setAp({ message: (document.getElementById('ap-msg').value || '').trim().slice(0, 80) }); toast('Frase salva'); },
   editName: () => { openOverlay({ kind: 'name' }); const i = document.getElementById('nm-name'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } },
   saveName: () => { const n = L.firstName(document.getElementById('nm-name').value); data.settings.name = n; save(); closeOverlay(); renderApp(); toast(n ? 'Nome salvo' : 'Nome removido'); },
@@ -1376,6 +1508,7 @@ document.addEventListener('change', (ev) => {
   else if (kind === 'optional') { data.settings.includeOptional = el.checked; save(); renderApp(); }
   else if (kind === 'rem') { remSettings()[el.dataset.k] = el.checked; save(); renderApp(); }
   else if (kind === 'remTime') { remSettings().punchTimes[Number(el.dataset.i)] = el.value || '00:00'; save(); }
+  else if (kind === 'redOn') { ui.overlay.stages[Number(el.dataset.i)].on = el.checked; renderOverlay(); }
   else if (kind === 'custEven') { ui.overlay.custom.even = el.checked; renderOverlay(); }
 });
 // Lista de municípios (IBGE), carregada só quando o campo de cidade é usado.
@@ -1414,7 +1547,7 @@ function bindFile(id, fn) {
   const input = document.getElementById(id);
   input.addEventListener('change', () => { const files = [...input.files]; input.value = ''; if (files.length) fn(files); });
 }
-bindFile('in-camera', (f) => handlePhoto(f[0]));
+bindFile('in-camera', (f) => handlePhoto(f[0], true));
 bindFile('in-gallery', (f) => handlePhoto(f[0]));
 // escolheu "Foto/Galeria" num dia anterior e cancelou: volta ao normal
 window.addEventListener('focus', () => setTimeout(() => { if (ui.photoDate && !document.querySelector('.loading')) ui.photoDate = null; }, 1500));

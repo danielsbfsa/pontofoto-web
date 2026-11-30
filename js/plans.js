@@ -1,6 +1,6 @@
 // Feriados, estratégias para a meta, emendas, ideias de férias, plano anual e mensagens do dia.
 // Mesmas regras do app Android (Plans.kt).
-import { addDays, weekdayIndex, expectedFor, owedFor as L_owedFor, bank, DAY_TYPES, pad2, formatDuration as dur } from './logic.js';
+import { addDays, weekdayIndex, expectedFor, owedFor as L_owedFor, bank, DAY_TYPES, pad2, formatDuration as dur, isDoubled } from './logic.js';
 
 // ---------------- feriados ----------------
 
@@ -149,8 +149,42 @@ const ALT_DAYS = [0, 2, 4]; // dias alternados = seg, qua, sex
  *  - alt: hora extra em seg/qua/sex
  *  - even: o que faltar é dividido igualmente entre os dias úteis
  */
+/** Dia que vale em dobro no banco (domingo/feriado com 100%). */
+function creditFactor(date, config, marks) {
+  return isDoubled(date, marks[date], config) ? 2 : 1;
+}
+
+/**
+ * Estratégia com dias exatos marcados no calendário: strat.days = { 'AAAA-MM-DD': minutos }.
+ * Minutos > 0 = horas fixas nesse dia; 0 = o app divide o que faltar entre esses dias. Igual ao Android (Plans.customTargets).
+ */
+export function customTargets(goal, strat, bankNow, today, config, marks) {
+  const days = Object.entries(strat.days || {}).filter(([d]) => d >= today && d <= goal.deadline);
+  const missing = goal.targetMinutes - bankNow;
+  const fixedCredit = days.filter(([, m]) => m > 0).reduce((a, [d, m]) => a + m * creditFactor(d, config, marks), 0);
+  const auto = days.filter(([, m]) => !m).map(([d]) => d);
+  const remaining = missing - fixedCredit;
+  const factorSum = auto.reduce((a, d) => a + creditFactor(d, config, marks), 0);
+  const each = remaining > 0 && factorSum > 0 ? Math.ceil(remaining / factorSum) : 0;
+  return Object.fromEntries(days.map(([d, m]) => [d, m > 0 ? m : each]));
+}
+
+export function isCustom(strat) { return !!strat && !!strat.days && Object.keys(strat.days).length > 0; }
+
 export function strategyPlan(goal, strat, bankNow, today, config, marks) {
   const missing = goal.targetMinutes - bankNow;
+  if (isCustom(strat)) {
+    const t = customTargets(goal, strat, bankNow, today, config, marks);
+    const credit = Object.entries(t).reduce((a, [d, m]) => a + m * creditFactor(d, config, marks), 0);
+    const autoDay = Object.keys(t).find((d) => !strat.days[d]);
+    return {
+      missing, fixed: credit, workdays: Object.keys(t).length, sats: 0, suns: Object.keys(t).filter((d) => weekdayIndex(d) === 6).length, alts: 0,
+      perDay: autoDay ? t[autoDay] : 0,
+      shortfall: missing - credit > 0 ? missing - credit : 0,
+      surplus: credit - missing > 0 && missing > 0 ? credit - missing : 0,
+      reached: missing <= 0, custom: true, targets: t,
+    };
+  }
   let fixed = 0, workdays = 0, sats = 0, suns = 0, alts = 0;
   for (let d = today; d <= goal.deadline; d = addDays(d, 1)) {
     const wi = weekdayIndex(d);
@@ -174,6 +208,7 @@ export function strategyPlan(goal, strat, bankNow, today, config, marks) {
 /** Extra (ou horas no fim de semana) que a estratégia pede para uma data. */
 export function targetFor(date, goal, strat, plan, config, marks) {
   if (!goal || plan.reached || date > goal.deadline) return 0;
+  if (isCustom(strat)) { if (!(date in strat.days)) return 0; return strat.days[date] > 0 ? strat.days[date] : plan.perDay; }
   const wi = weekdayIndex(date);
   if (!isOff(date, config, marks)) return plan.perDay + (strat.alt && ALT_DAYS.includes(wi) ? strat.alt : 0);
   if (wi === 5) return strat.sat || 0;
@@ -182,6 +217,10 @@ export function targetFor(date, goal, strat, plan, config, marks) {
 }
 
 export function describeStrategy(strat) {
+  if (isCustom(strat)) {
+    const ds = Object.keys(strat.days).sort();
+    return `dias marcados: ${ds.slice(0, 6).map((d) => d.slice(8, 10) + '/' + d.slice(5, 7)).join(', ')}${ds.length > 6 ? '…' : ''}`;
+  }
   const parts = [];
   if (strat.sat) parts.push(`sábados ${dur(strat.sat)}`);
   if (strat.sun) parts.push(`domingos ${dur(strat.sun)}`);

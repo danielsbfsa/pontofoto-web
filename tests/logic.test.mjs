@@ -94,7 +94,7 @@ function build(slope, noise, seed, errors) {
     words.push({ text, left: x - w / 2 + jx, top: yy - 9, right: x + w / 2 + jx, bottom: yy + 9 });
   };
   add('Data', colX.data, 322); add('Dia', colX.dia, 322); add('Abono', colX.abono, 322); add('H.E.', colX.he, 322);
-  add('Emissão:', 740, 140); add('31/08/2026', 850, 140); add('01/08/2026', 1090, 78);
+  add('Emissão:', 740, 140); add('01/09/2026', 850, 140); add('01/08/2026', 1090, 78);
   rows.forEach(([d, dia, marks, o], i) => {
     const y = 345 + 28.6 * i;
     add(d, colX.data, y); add(errors && dia === 'Domingo' ? 'Somingo' : dia, colX.dia, y);

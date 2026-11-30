@@ -1,5 +1,6 @@
 // Leitura das fotos (Tesseract.js) e dos PDFs (pdf.js), tudo no próprio aparelho.
 // As bibliotecas ficam em ./vendor (o GitHub as inclui na publicação).
+import { cleanTable } from './deline.js';
 import { parseReceipt, vote, parseEspelho, personalWords, isSensitiveLine, isBareLabel, guidedRead, isTrained, timesIn, datesIn, textArea, toAbsolute, isProtectedWord, prepareRedaction } from './logic.js';
 
 const VENDOR = new URL('../vendor/', import.meta.url).href;
@@ -206,7 +207,10 @@ export async function readReceipt(file, onStatus, profile = null) {
   const back = (b) => ({ x0: (area.x + b.x0 / scale) / W, y0: (area.y + b.y0 / scale) / H, x1: (area.x + b.x1 / scale) / W, y1: (area.y + b.y1 / scale) / H });
   onStatus?.('Conferindo os minutos...');
   passes.push({ data: (await worker.recognize(enh)).data, weight: 1.3, toOrig: back });
-  passes.push({ data: (await worker.recognize(binarize(enh))).data, weight: 1.1, toOrig: back });
+  // Mais rápido: se as duas leituras já concordam na data e na hora, pula a 3ª (preto e branco).
+  const [ra, rb] = passes.map((p) => parseReceipt(p.data.text || ''));
+  if (!(ra.date && ra.time !== null && ra.time !== undefined && ra.date === rb.date && ra.time === rb.time))
+    passes.push({ data: (await worker.recognize(binarize(enh))).data, weight: 1.1, toOrig: back });
 
   const cands = passes.flatMap((p) => [...new Set([p.data.text || '', geometricText(p.data)])].map((t) => ({ r: parseReceipt(t), w: p.weight })));
   const tv = cands.map((c) => ({ value: c.r.time ?? null, weight: c.w * (c.r.timeLabeled ? 2 : 1) }));
@@ -316,19 +320,40 @@ async function pdfWords(file, onStatus) {
   return pages;
 }
 
+/** Tira a grade da tabela (o OCR não lê dentro das células com as linhas). */
+function cleanCanvas(canvas) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const { width: w, height: h } = canvas;
+  const img = ctx.getImageData(0, 0, w, h), px = img.data;
+  const gray = new Uint8ClampedArray(w * h);
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) gray[j] = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8;
+  const { pixels } = cleanTable(gray, w, h);
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) { px[i] = px[i + 1] = px[i + 2] = pixels[j]; px[i + 3] = 255; }
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').putImageData(img, 0, 0);
+  return c;
+}
+
 async function ocrWords(canvas, onStatus) {
   const worker = await getWorker(onStatus);
+  onStatus?.('Limpando a tabela...');
+  await new Promise((r) => setTimeout(r, 0));
+  const clean = window.OCR_STUB ? canvas : cleanCanvas(canvas);
   onStatus?.('Lendo a tabela...');
-  const data = (await worker.recognize(canvas)).data;
+  // Tabela: bloco único de texto (modo 6) lê as linhas em ordem; depois volta ao automático (comprovantes).
+  if (worker.setParameters) await worker.setParameters({ tessedit_pageseg_mode: '6' });
+  let data;
+  try { data = (await worker.recognize(clean)).data; }
+  finally { if (worker.setParameters) await worker.setParameters({ tessedit_pageseg_mode: '3' }); }
   return (data.words || []).filter((w) => w.bbox).map((w) => ({ text: w.text, left: w.bbox.x0, top: w.bbox.y0, right: w.bbox.x1, bottom: w.bbox.y1 }));
 }
 
 /** Lê fotos e/ou PDF do espelho e devolve o espelho interpretado. */
-export async function readEspelho(files, onStatus) {
+export async function readEspelho(files, onStatus, today = null) {
   const pages = [];
   for (const f of files) {
     if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) pages.push(...await pdfWords(f, onStatus));
     else pages.push(await ocrWords(await fileToCanvas(f, 3200), onStatus));
   }
-  return parseEspelho(pages);
+  return parseEspelho(pages, today);
 }

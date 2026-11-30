@@ -72,7 +72,53 @@ export const DAY_TYPES = {
 
 export const DEFAULT_CONFIG = { weekly: [480, 480, 480, 480, 480, 0, 0], tolerance: 10, lunch: 60 };
 
-export function expectedFor(date, config) { return config.weekly[weekdayIndex(date)] || 0; }
+export function expectedFor(date, config) { return weeklyOn(date, config.weekly, config.phases)[weekdayIndex(date)] || 0; }
+
+// ---------------- redução da jornada (EC 141/2026: 42 h em 15/12/2026, 40 h estimado em 16/12/2027) ----------------
+// Igual ao Android (logic/Reduction.kt). As datas são editáveis.
+export const DATE_42 = '2026-12-15', DATE_40 = '2027-12-16';
+export const REDUCTION_METHODS = { SAIR_CEDO: 'Sair mais cedo', ENTRAR_TARDE: 'Entrar mais tarde', ALMOCO_MAIOR: 'Almoço maior', FOLGA_DIA: 'Folga num dia' };
+
+/** Jornada que vale na data: a etapa mais recente que já começou, senão a atual. */
+export function weeklyOn(date, base, phases) {
+  if (!phases || !phases.length) return base;
+  let w = base;
+  for (const p of [...phases].sort((a, b) => a.from.localeCompare(b.from))) if (p.from <= date) w = p.weekly;
+  return w;
+}
+
+/** Nova jornada semanal [target] a partir da atual, pelo jeito da empresa. days: 0=seg..6=dom (vazio = todos os dias de trabalho). */
+export function reductionPlan(current, target, method, days, punchTimes = []) {
+  const out = [...current];
+  let delta = current.reduce((a, b) => a + b, 0) - target;
+  if (delta <= 0) return { weekly: out, times: punchTimes.length ? punchTimes : null };
+  const work = [0, 1, 2, 3, 4, 5, 6].filter((d) => current[d] > 0);
+  if (method === 'FOLGA_DIA') {
+    const off = days.find((d) => current[d] > 0) ?? work[work.length - 1];
+    delta -= out[off]; out[off] = 0;
+    const rest = work.filter((d) => d !== off);
+    if (rest.length && delta !== 0) {
+      const each = Math.trunc(delta / rest.length);
+      let extra = delta - each * rest.length;
+      for (const d of rest) { out[d] = Math.max(0, out[d] - each - (extra ? Math.sign(extra) : 0)); if (extra) extra -= Math.sign(extra); }
+    }
+    return { weekly: out, times: null };
+  }
+  const tgt = days.filter((d) => current[d] > 0);
+  const list = tgt.length ? tgt : work;
+  const each = Math.trunc(delta / list.length);
+  let extra = delta - each * list.length;
+  for (const d of list) { out[d] = Math.max(0, out[d] - each - (extra > 0 ? 1 : 0)); if (extra > 0) extra--; }
+  const add = (t, m) => hm(((toMin(t) + m) % 1440 + 1440) % 1440);
+  let times = null;
+  if (punchTimes.length) {
+    if (method === 'SAIR_CEDO') times = [...punchTimes.slice(0, -1), add(punchTimes[punchTimes.length - 1], -each)];
+    else if (method === 'ENTRAR_TARDE') times = [add(punchTimes[0], each), ...punchTimes.slice(1)];
+    else if (method === 'ALMOCO_MAIOR' && punchTimes.length === 4) times = [punchTimes[0], punchTimes[1], add(punchTimes[2], each), punchTimes[3]];
+  }
+  return { weekly: out, times };
+}
+const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 
 /**
  * Regras: saldo = trabalhado - esperado; folga/férias/atestado/feriado zeram o esperado;
@@ -524,88 +570,205 @@ function parseEspelhoPage(words) {
 
   return anchors.map((a) => {
     const row = rows.get(a).sort((x, y) => cx(x) - cx(y));
-    const marks = [];
+    const marks = [], totals = [];
+    const used = new Set();
     for (let i = 0; i < row.length; i++) {
       const w = row[i];
       const m = timeTokRx.exec(w.text.trim().toUpperCase());
       if (!m) continue;
+      used.add(w);
       const t = buildTime(digitsLoose(m[1]), digitsLoose(m[2]));
       let suffix = !!m[3];
       if (!suffix) {
         const nx = row[i + 1];
-        if (nx && suffixRx.test(nx.text.trim().toUpperCase()) && nx.left - w.right < hgt(w) * 2) { suffix = true; i++; }
+        if (nx && suffixRx.test(nx.text.trim().toUpperCase()) && nx.left - w.right < hgt(w) * 2) { suffix = true; used.add(nx); i++; }
       }
       const beforeAbono = boundaryX !== null ? cx(w) < boundaryX - hgt(w) * 0.5
         : (cx(w) - tableLeft) / Math.max(1, tableRight - tableLeft) < 0.565;
-      if (t !== null && (suffix || beforeAbono)) marks.push(t);
+      if (t === null) continue;
+      if (suffix || beforeAbono) marks.push(t); else totals.push(t);
     }
     const text = row.map((w) => norm(w.text)).join(' ');
     const absent = /aus[eo]nte/.test(text);
     const atestado = text.includes('atestado');
     const note = atestado ? 'Atestado médico' : text.includes('compensado') ? 'Compensado'
       : (text.includes('d.s.r') || text.includes('dsr')) ? 'D.S.R.' : absent ? 'Ausente' : null;
-    return { date: a.date, marks: [...new Set(marks)].sort((x, y) => x - y), absent, atestado, note };
+    // Observação livre (ex.: "DIA DE FINADOS", "CONSCIENCIA NEGRA"): nome de feriado da empresa.
+    const obs = row.filter((w) => !used.has(w) && /[a-zà-ú]{2,}/i.test(w.text) && !isWeekday(w.text) && !/^\*+$/.test(w.text))
+      .map((w) => w.text.replace(/[*|[\]{}]/g, '').trim()).filter((t) => t.length >= 2);
+    const obsText = obs.join(' ');
+    const holiday = !note && obs.some((t) => t.length >= 3) && obsText.replace(/[^a-zà-ú]/gi, '').length >= 5
+      ? obsText.toUpperCase().slice(0, 40) : null;
+    const uniq = [...new Set(marks)].sort((x, y) => x - y);
+    return { date: a.date, marks: uniq, absent, atestado, note, holiday, totals, ...checkDay(uniq, totals) };
   });
 }
 
-function findCompanyBank(words) {
-  const atual = words.filter((w) => fuzzyEq(norm(w.text), 'atual')).find((at) => {
+/** Minutos trabalhados pelas marcações (pares entrada/saída). */
+function workedOf(marks) {
+  let w = 0;
+  for (let i = 0; i + 1 < marks.length; i += 2) w += ((marks[i + 1] - marks[i]) + 1440) % 1440;
+  return w;
+}
+
+// Dígitos que o OCR troca entre si (para tentar corrigir pelo total do dia).
+const CONFUSE = { 0: '68', 1: '7', 2: '7', 3: '8', 4: '9', 5: '6', 6: '058', 7: '12', 8: '0369', 9: '48' };
+
+/**
+ * Confere o dia pelos totais da própria linha (Jornada, H.E.): se algum total bate com as marcações, o dia está certo.
+ * Se não bate, tenta trocar um dígito confundível de uma marcação; só corrige quando há exatamente uma troca que bate.
+ */
+export function checkDay(marks, totals) {
+  if (marks.length < 2 || marks.length % 2 || !totals.length) return { verified: null };
+  if (totals.includes(workedOf(marks))) return { verified: true };
+  const found = [];
+  marks.forEach((t, i) => {
+    const s = pad2(Math.floor(t / 60)) + pad2(t % 60);
+    for (let k = 0; k < 4; k++) for (const c of CONFUSE[s[k]] || '') {
+      const n = s.slice(0, k) + c + s.slice(k + 1);
+      const h = Number(n.slice(0, 2)), m = Number(n.slice(2));
+      if (h > 23 || m > 59) continue;
+      const alt = [...marks]; alt[i] = h * 60 + m;
+      if (alt.some((x, j) => j && x <= alt[j - 1])) continue;
+      if (totals.includes(workedOf(alt))) found.push(alt);
+    }
+  });
+  if (found.length === 1) return { verified: true, fixed: true, marksRead: marks, marksFix: found[0] };
+  return { verified: false };
+}
+
+function bankNumber(t) {
+  const neg = /^[-–—~]/.test(t);
+  const [h, m] = t.replace(/^[-–—~]/, '').split(/[,.]/).map(Number);
+  if (!(m <= 59)) return null;
+  return (neg ? -1 : 1) * (h * 60 + m);
+}
+
+/** Valor do quadro "Banco de Horas" abaixo de um título (Saldo Anterior, Débito, Crédito, Saldo Atual). */
+function findBankField(words, key, withSaldo) {
+  const cands = words.filter((w) => fuzzyEq(norm(w.text).replace(/[.:]+$/, ''), key)).filter((at) => {
     const next = words.filter((o) => o.left > at.right - 2 && Math.abs(cy(o) - cy(at)) < hgt(at) * 0.8).sort((a, b) => a.left - b.left)[0];
     return !next || !norm(next.text).startsWith('valor');
   });
-  if (!atual) return null;
-  const saldo = words.filter((w) => fuzzyEq(norm(w.text), 'saldo') && w.right <= atual.left + 4 && Math.abs(cy(w) - cy(atual)) < hgt(atual))
-    .sort((a, b) => b.right - a.right)[0];
-  const centerX = ((saldo ? saldo.left : atual.left) + atual.right) / 2;
-  const value = words.filter((w) => bankValRx.test(w.text.trim()) && cy(w) > atual.bottom - 2 && cy(w) < atual.bottom + hgt(atual) * 5)
-    .sort((a, b) => Math.abs(cx(a) - centerX) - Math.abs(cx(b) - centerX))[0];
-  if (!value) return null;
-  const t = value.text.trim();
-  const negative = /^[-–—~]/.test(t);
-  const [h, m] = t.replace(/^[-–—~]/, '').split(/[,.]/).map(Number);
-  if (m > 59) return null;
-  return (negative ? -1 : 1) * (h * 60 + m);
+  for (const at of cands) {
+    const saldo = withSaldo ? words.filter((w) => fuzzyEq(norm(w.text), 'saldo') && w.right <= at.left + 4 && Math.abs(cy(w) - cy(at)) < hgt(at))
+      .sort((a, b) => b.right - a.right)[0] : null;
+    if (withSaldo && !saldo) continue;
+    const centerX = ((saldo ? saldo.left : at.left) + at.right) / 2;
+    const vals = words.filter((w) => bankValRx.test(w.text.trim()) && cy(w) > at.bottom - 2 && cy(w) < at.bottom + hgt(at) * 5)
+      .sort((a, b) => Math.abs(cx(a) - centerX) - Math.abs(cx(b) - centerX));
+    const value = vals[0];
+    if (!value || Math.abs(cx(value) - centerX) > (at.right - at.left) * 4 + hgt(at) * 6) continue;
+    let t = value.text.trim();
+    // sinal de menos lido separado ("-" "83,53")
+    const dash = words.find((w) => /^[-–—~]$/.test(w.text.trim()) && w.right <= value.left + 2 && value.left - w.right < hgt(value) * 1.5 && Math.abs(cy(w) - cy(value)) < hgt(value) * 0.7);
+    if (dash && !/^[-–—~]/.test(t)) t = '-' + t;
+    const n = bankNumber(t);
+    if (n !== null) return n;
+  }
+  return null;
 }
 
-/** pages: lista de páginas, cada uma lista de {text,left,top,right,bottom}. */
-export function parseEspelho(pages) {
+function findBank(words) {
+  const current = findBankField(words, 'atual', true);
+  if (current === null) return null;
+  return {
+    previous: findBankField(words, 'anterior', true),
+    debit: findBankField(words, 'debito', false),
+    credit: findBankField(words, 'credito', false),
+    current,
+  };
+}
+
+/** Data de emissão do espelho ("Emissão: 26/11/2026"): dias a partir dela ainda não estavam fechados. */
+function findIssued(words) {
+  const em = words.find((w) => norm(w.text).replace(/[^a-z]/g, '').startsWith('emiss'));
+  if (!em) return null;
+  const glued = parseDateTok(em.text.replace(/^[^0-9]*/, ''));
+  if (glued) return glued.date;
+  const next = words.filter((w) => w !== em && w.left >= em.left && Math.abs(cy(w) - cy(em)) < hgt(em) * 0.8).sort((a, b) => a.left - b.left)
+    .map((w) => parseDateTok(w.text)).find(Boolean);
+  return next ? next.date : null;
+}
+
+/** pages: lista de páginas, cada uma lista de {text,left,top,right,bottom}. today: 'AAAA-MM-DD' (opcional). */
+export function parseEspelho(pages, today = null) {
   const byDate = new Map();
   for (const page of pages) for (const d of parseEspelhoPage(page)) {
     const prev = byDate.get(d.date);
-    if (!prev || d.marks.length > prev.marks.length) byDate.set(d.date, d);
+    if (!prev || d.marks.length > prev.marks.length || (d.verified && !prev.verified && d.marks.length === prev.marks.length)) byDate.set(d.date, d);
   }
-  const days = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
-  let companyBank = null;
-  for (const p of pages) { companyBank = findCompanyBank(p); if (companyBank !== null) break; }
-  return { days, companyBank, start: days[0]?.date || null, end: days[days.length - 1]?.date || null };
+  let issued = null, bank = null;
+  for (const p of pages) { issued = issued || findIssued(p); bank = bank || findBank(p); }
+  const limit = [issued, today].filter(Boolean).sort()[0] || null;
+  const days = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).map((d) => {
+    let x = d.fixed ? { ...d, marks: d.marksFix } : d;
+    // "Ausente" no dia da emissão ou depois: o dia ainda não tinha acontecido (não é falta).
+    if (limit && x.date >= limit && x.absent && !x.marks.length) x = { ...x, absent: false, note: 'Ainda não fechado', future: true };
+    return x;
+  });
+  const companyBank = bank ? bank.current : null;
+  return { days, companyBank, bank, issued, start: days[0]?.date || null, end: days[days.length - 1]?.date || null };
 }
 
-/** Compara um dia do espelho com as marcações do app. */
+/** Qual saldo da empresa usar como ponto de partida. Mês não fechado (débito e crédito zerados): o saldo anterior, antes do 1º dia. */
+export function companyCheckpoint(esp) {
+  const b = esp.bank;
+  if (!b || !esp.start) return null;
+  const open = b.previous !== null && (b.debit === 0 || b.debit === null) && (b.credit === 0 || b.credit === null) && b.previous === b.current;
+  if (open) return { date: addDays(esp.start, -1), minutes: b.previous, open: true };
+  return { date: esp.end, minutes: b.current, open: false };
+}
+
+/**
+ * Pareia as marcações do espelho com as do app na ordem do dia (alinhamento ótimo, não "o mais perto primeiro"):
+ * cada horário do espelho fica com no máximo um do app, sem cruzar a ordem. Diferença acima de 90 min não é o mesmo ponto.
+ */
+export function alignDay(esp, app, maxDiff = 90) {
+  const n = esp.length, m = app.length, SKIP = maxDiff + 1;
+  const cost = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
+    if (!i && !j) continue;
+    let best = Infinity;
+    if (i) best = cost[i - 1][j] + SKIP;
+    if (j) best = Math.min(best, cost[i][j - 1] + SKIP);
+    if (i && j) { const d = Math.abs(esp[i - 1] - app[j - 1]); if (d <= maxDiff) best = Math.min(best, cost[i - 1][j - 1] + d); }
+    cost[i][j] = best;
+  }
+  const pairs = [];
+  let i = n, j = m;
+  while (i || j) {
+    if (i && j) { const d = Math.abs(esp[i - 1] - app[j - 1]); if (d <= maxDiff && cost[i][j] === cost[i - 1][j - 1] + d) { pairs.push([i - 1, j - 1]); i--; j--; continue; } }
+    if (i && cost[i][j] === cost[i - 1][j] + SKIP) { pairs.push([i - 1, null]); i--; } else { pairs.push([null, j - 1]); j--; }
+  }
+  return pairs.reverse();
+}
+
+/**
+ * Compara um dia do espelho com as marcações do app. O espelho é a referência: o que for aplicado deixa o dia
+ * do app igual ao da empresa. Batida que só existe no app vem marcada para excluir (senão inverte entrada/saída),
+ * a não ser que tenha vindo de um comprovante (aí é prova sua: leve ao RH).
+ */
 export function compareDay(day, app, mark) {
   const issues = [];
   const expType = (i) => (i % 2 === 0 ? 'ENTRADA' : 'SAIDA');
-  const unmatched = [...app];
-  const pending = [];
-  const diff = (p, t) => Math.abs(minutesOf(p.dateTime) - t);
-  const closest = (t) => unmatched.reduce((b, p) => (!b || diff(p, t) < diff(b, t) ? p : b), null);
-  day.marks.forEach((t, i) => {
-    const c = closest(t);
-    if (c && diff(c, t) <= 1) {
-      unmatched.splice(unmatched.indexOf(c), 1);
-      if (day.marks.length % 2 === 0 && c.type !== expType(i)) issues.push({ kind: 'different', date: day.date, punch: c, time: t, type: expType(i), selected: true });
-    } else pending.push([i, t]);
-  });
-  for (const [i, t] of pending) {
-    const c = closest(t);
-    if (c && diff(c, t) <= 90) {
-      unmatched.splice(unmatched.indexOf(c), 1);
-      issues.push({ kind: 'different', date: day.date, punch: c, time: t, type: expType(i), selected: true });
-    } else issues.push({ kind: 'missing', date: day.date, time: t, type: expType(i), selected: true });
+  if (day.future) return issues;
+  const appSorted = [...app].sort((a, b) => a.dateTime.localeCompare(b.dateTime));
+  const pairs = alignDay(day.marks, appSorted.map((p) => minutesOf(p.dateTime)));
+  const replace = day.marks.length > 0 && day.marks.length % 2 === 0;
+  for (const [ei, ai] of pairs) {
+    if (ei !== null && ai !== null) {
+      const p = appSorted[ai], t = day.marks[ei];
+      if (minutesOf(p.dateTime) !== t || (day.marks.length % 2 === 0 && p.type !== expType(ei)))
+        issues.push({ kind: 'different', date: day.date, punch: p, time: t, type: expType(ei), selected: true });
+    } else if (ei !== null) issues.push({ kind: 'missing', date: day.date, time: day.marks[ei], type: expType(ei), selected: true });
+    else { const p = appSorted[ai]; issues.push({ kind: 'onlyInApp', date: day.date, punch: p, selected: replace && p.source !== 'PHOTO' }); }
   }
-  for (const p of unmatched) issues.push({ kind: 'onlyInApp', date: day.date, punch: p, selected: false });
   if (day.marks.length % 2 === 1) issues.push({ kind: 'odd', date: day.date, count: day.marks.length, selected: false, info: true });
+  if (day.verified === false) issues.push({ kind: 'unsure', date: day.date, selected: false, info: true });
   if (day.atestado && mark?.type !== 'ATESTADO') issues.push({ kind: 'mark', date: day.date, type: 'ATESTADO', selected: true });
   else if (day.absent && !day.atestado && !day.marks.length && !app.length && !mark?.type) issues.push({ kind: 'mark', date: day.date, type: 'FALTA', selected: false });
+  else if (day.holiday && !day.marks.length && !app.length && !mark?.type) issues.push({ kind: 'mark', date: day.date, type: 'FERIADO', selected: true, name: day.holiday });
   const key = (x) => (x.kind === 'missing' || x.kind === 'different' ? x.time : x.kind === 'onlyInApp' ? minutesOf(x.punch.dateTime) : 9999);
   return issues.sort((a, b) => key(a) - key(b));
 }
@@ -870,4 +1033,90 @@ export function prepareRedaction(boxes, protect, aspect) {
     });
   }
   return out.filter((b) => w(b) > 0.002 && h(b) > 0.002);
+}
+
+// ---------------- data lida suspeita (evita salvar o ponto no dia errado) ----------------
+/**
+ * Motivo para conferir a data/hora lida da foto antes de salvar, ou null se está tudo plausível.
+ * date 'AAAA-MM-DD', time em minutos, now 'AAAA-MM-DDTHH:MM'. fromCamera: foto tirada agora pelo app.
+ * Igual ao Android (WorkHoursCalculator.suspiciousRead).
+ */
+export function suspiciousRead(date, time, now, fromCamera) {
+  const today = now.slice(0, 10), nowMin = minutesOf(now);
+  const dmTxt = `${date.slice(8, 10)}/${date.slice(5, 7)}`;
+  if (date > today) return `A data lida (${dmTxt}) está no futuro. Confira a data.`;
+  if (date === today && time > nowMin + 10) return `O horário lido (${hm(time)}) ainda não chegou. Confira a hora.`;
+  if (fromCamera && date !== today && !(date === addDays(today, -1) && nowMin < 6 * 60)) return `A data lida é ${dmTxt}, mas a foto foi tirada hoje. Confira a data.`;
+  if (date < addDays(today, -62)) return `A data lida (${dmTxt}) é de mais de 2 meses atrás. Confira a data.`;
+  return null;
+}
+
+// ---------------- próximos pontos do dia e banco em tempo real ----------------
+const round5 = (m) => Math.round(m / 5) * 5;
+
+/**
+ * Horários previstos dos próximos pontos de hoje, para a jornada normal e para o sugerido (jornada + extra da meta).
+ * planned: horários habituais ['07:30','12:00','13:00','17:30'] (lembretes), para saber quando costuma sair para o almoço.
+ * Devolve [{ kind: 'ENTRADA'|'ALMOCO'|'VOLTA'|'SAIDA', label, normal, suggested }] (minutos do dia).
+ * Igual ao Android (Planner.nextPunches).
+ */
+export function nextPunches(s, config, extra, now, planned = []) {
+  const E = s.expectedMinutes, L = config.lunch || 0, p = s.punches, n = p.length, nowM = minutesOf(now);
+  if (E <= 0 && !extra) return [];
+  const toMin = (t) => (typeof t === 'string' ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)) : t);
+  const pl = planned.map(toMin).filter((x) => Number.isFinite(x));
+  const hasLunch = E > 360 && L > 0;
+  const morningPlanned = pl.length >= 2 && pl[1] > pl[0] ? pl[1] - pl[0] : null;
+  const morning = Math.min(E, morningPlanned && morningPlanned < E ? morningPlanned : round5(E / 2));
+  const out = [];
+  const push = (kind, label, normal, suggested = null) => out.push({ kind, label, normal, suggested: suggested !== null && suggested !== normal ? suggested : null });
+  if (n === 0) {
+    if (!pl.length) return [];
+    const start = Math.max(pl[0], nowM);
+    push('ENTRADA', 'Entrada', start);
+    if (hasLunch) {
+      const lo = start + morning; push('ALMOCO', 'Saída para o almoço', lo); push('VOLTA', 'Volta do almoço', lo + L);
+      push('SAIDA', 'Saída', lo + L + (E - morning), extra ? lo + L + (E - morning) + extra : null);
+    } else push('SAIDA', 'Saída', start + E, extra ? start + E + extra : null);
+    return out;
+  }
+  const worked = s.workedMinutes, rem = E - worked;
+  if (n === 1 && s.openSince) {
+    const t0 = minutesOf(p[0].dateTime);
+    if (hasLunch) {
+      const lo = Math.max(t0 + morning, nowM);
+      const back = lo + L;
+      const left = E - (lo - t0);
+      push('ALMOCO', 'Saída para o almoço', lo); push('VOLTA', 'Volta do almoço', back);
+      push('SAIDA', 'Saída', back + Math.max(0, left), extra ? back + Math.max(0, left) + extra : null);
+    } else push('SAIDA', 'Saída', nowM + Math.max(0, rem), extra ? nowM + Math.max(0, rem + extra) : null);
+    return out;
+  }
+  if (!s.openSince) {
+    if (rem <= 0 && !(extra && rem + extra > 0)) return out; // dia cumprido
+    const lastOut = minutesOf(p[n - 1].dateTime);
+    const back = Math.max(lastOut + (n === 2 && hasLunch ? L : 0), nowM);
+    push('VOLTA', n === 2 && hasLunch ? 'Volta do almoço' : 'Volta', back);
+    push('SAIDA', 'Saída', back + Math.max(0, rem), extra ? back + Math.max(0, rem + extra) : null);
+    return out;
+  }
+  // trabalhando à tarde (3ª marcação em diante)
+  push('SAIDA', 'Saída', nowM + Math.max(0, rem), extra ? nowM + Math.max(0, rem + extra) : null);
+  return out;
+}
+
+/**
+ * Quanto o dia de hoje já mexe no banco, em tempo real (sem esperar o dia acabar):
+ * hora extra entra na hora; o que falta da jornada só desconta quando o dia está encerrado
+ * (4 marcações, ou jornada curta sem almoço já fechada, ou mais de almoço + 30 min desde a última saída).
+ */
+export function liveDelta(s, config, now) {
+  const p = s.punches;
+  if (!p.length || p.length % 2 === 1 && !s.openSince) return 0;
+  const delta = s.balanceMinutes ?? (s.workedMinutes - s.expectedMinutes);
+  if (delta >= 0) return delta;
+  if (s.openSince) return 0;
+  const lastOut = minutesOf(p[p.length - 1].dateTime), nowM = minutesOf(now);
+  const closed = p.length >= 4 || s.expectedMinutes <= 360 || nowM - lastOut > (config.lunch || 60) + 30;
+  return closed ? delta : 0;
 }

@@ -18,7 +18,15 @@ export const ACCENTS = [
   ['LILAS', 'Lilás', '#D4A5FF', '#8E44AD', '#FFD1E8'],
   ['DOURADO', 'Dourado', '#F5C451', '#8C6A12', '#FFFFFF'],
   ['CAFE', 'Café', '#D7A86E', '#6F4518', '#F5C451'],
-].map(([id, label, neon, deep, second]) => ({ id, label, neon, deep, second }));
+  ['VINHO', 'Vinho', '#E0607E', '#7A1631', '#F5C451'],
+  ['OLIVA', 'Oliva', '#B7CC6A', '#55661E', '#FF9A3C'],
+  ['CEU', 'Céu', '#8FD3FF', '#2C7FB8', '#FFE14D'],
+  ['PESSEGO', 'Pêssego', '#FFB38A', '#B4562A', '#8CF5C4'],
+  ['POR_DO_SOL', 'Pôr do sol', '#FF8A5C', '#D9480F', '#FFE14D', '#B3125C'],
+  ['AURORA', 'Aurora', '#6CF2C2', '#0F8A73', '#D4A5FF', '#5B2A9E'],
+  ['OCEANO_PROFUNDO', 'Mar profundo', '#4FC3F7', '#0B3D91', '#6CF2C2', '#051C45'],
+  ['ARCO_IRIS', 'Arco-íris', '#FF6FB5', '#7B2CBF', '#FFE14D', '#0072B8'],
+].map(([id, label, neon, deep, second, deep2]) => ({ id, label, neon, deep, second, deep2: deep2 || null }));
 
 export const STYLES = [
   ['SUAVE', 'Suave', 'Cantos arredondados e degradê'],
@@ -26,8 +34,13 @@ export const STYLES = [
   ['MINIMO', 'Mínimo', 'Liso, cantos retos, sem degradê'],
   ['VIDRO', 'Vidro', 'Cartões transparentes sobre fundo colorido'],
   ['CONTRASTE', 'Contraste', 'Letras maiores e bordas fortes'],
+  ['GRADIENTE', 'Degradê', 'Fundo colorido em degradê, cartões claros'],
+  ['PAPEL', 'Papel', 'Tons quentes de papel, discreto e sem brilho'],
+  ['TERMINAL', 'Terminal', 'Fundo preto e letras de máquina, estilo retrô'],
 ].map(([id, label, hint]) => ({ id, label, hint }));
 
+export const TEXT_SIZES = [['NORMAL', 'Normal', 1], ['GRANDE', 'Grande', 1.12], ['ENORME', 'Extra grande', 1.25]];
+export const HOME_CARDS = [['MENSAGEM', 'Mensagem do dia'], ['PROXIMOS', 'Próximos pontos'], ['RESUMO', 'Banco e semana'], ['META', 'Meta'], ['MARCACOES', 'Marcações de hoje']];
 export const MODES = [['SISTEMA', 'Do sistema'], ['CLARO', 'Claro'], ['ESCURO', 'Escuro']];
 export const FOCUS = [['RELOGIO', 'Hora exata'], ['BANCO', 'Banco de horas'], ['MENSAGEM', 'Minha mensagem'], ['LEMBRETES', 'Próximo lembrete'], ['BOTAO', 'Botão de bater ponto']];
 
@@ -40,7 +53,7 @@ export function accentOf(id) { return ACCENTS.find((a) => a.id === id) || ACCENT
 /** Aplica as escolhas no <html> (variáveis CSS e data-style). */
 export function applyAppearance(ap = {}) {
   const a = accentOf(ap.accent), style = ap.style || 'SUAVE', mode = ap.mode || 'SISTEMA';
-  const dark = a.id === 'PRETO' || mode === 'ESCURO' || (mode === 'SISTEMA' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const dark = a.id === 'PRETO' || style === 'TERMINAL' || mode === 'ESCURO' || (mode === 'SISTEMA' && matchMedia('(prefers-color-scheme: dark)').matches);
   const root = document.documentElement, v = {};
   const prim = dark ? a.neon : a.deep;
   Object.assign(v, dark ? {
@@ -57,7 +70,7 @@ export function applyAppearance(ap = {}) {
   const solid = a.id === 'PRETO' ? '#111111' : a.deep;
   v['--brand-ink'] = a.id === 'PRETO' ? '#000000' : a.id === 'ORIGINAL' ? '#3A2CB5' : a.deep;
   v['--brand'] = a.id === 'PRETO' ? 'linear-gradient(135deg, #1C1C1C 0%, #000 100%)'
-    : a.id === 'ORIGINAL' ? 'linear-gradient(135deg, #7B6CFF 0%, #3A2CB5 100%)' : `linear-gradient(135deg, ${a.deep} 0%, ${darken(a.deep, 0.55)} 100%)`;
+    : a.id === 'ORIGINAL' ? 'linear-gradient(135deg, #7B6CFF 0%, #3A2CB5 100%)' : `linear-gradient(135deg, ${a.deep} 0%, ${a.deep2 || darken(a.deep, 0.55)} 100%)`;
   if (style === 'MINIMO') v['--brand'] = solid;
   if (style === 'CONTRASTE') { v['--brand'] = darken(solid, 0.8); v['--muted'] = dark ? '#D5D7E2' : '#2E3040'; v['--outline'] = dark ? '#8C90A6' : '#5A5D70'; }
   if (style === 'NEON') { v['--brand'] = 'linear-gradient(135deg, #14141C 0%, #07070B 100%)'; if (dark) { v['--bg'] = '#07070B'; v['--surface'] = '#0F1016'; } }
@@ -67,8 +80,26 @@ export function applyAppearance(ap = {}) {
     v['--surface'] = dark ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.62)';
     v['--surface-2'] = dark ? 'rgba(255,255,255,.11)' : 'rgba(255,255,255,.8)';
   }
+  if (style === 'GRADIENTE') {
+    const g2 = a.deep2 || darken(a.deep, 0.6);
+    v['--bg'] = dark ? `linear-gradient(160deg, ${rgba(a.neon, 0.30)}, ${rgba(g2, 0.35)} 45%, #0D0E14 85%)` : `linear-gradient(160deg, ${rgba(a.deep, 0.30)}, ${rgba(g2, 0.18)} 45%, #F5F5FA 85%)`;
+    v['--bg-solid'] = dark ? '#0D0E14' : '#F5F5FA';
+    v['--surface'] = dark ? 'rgba(21,22,30,.85)' : 'rgba(255,255,255,.92)';
+  }
+  if (style === 'PAPEL') {
+    Object.assign(v, dark ? { '--bg': '#1C1915', '--surface': '#26221C', '--surface-2': '#2E2922', '--surface-3': '#36302A', '--text': '#EDE4D6', '--muted': '#B3A794', '--outline': '#3A342C' }
+      : { '--bg': '#F6F0E4', '--surface': '#FFFBF2', '--surface-2': '#F1E9DA', '--surface-3': '#EDE3D1', '--text': '#2B2620', '--muted': '#6B6153', '--outline': '#D8CCB6' });
+    v['--brand'] = a.id === 'ORIGINAL' ? '#5B4B8A' : darken(solid, 0.9);
+  }
+  if (style === 'TERMINAL') {
+    Object.assign(v, { '--bg': '#050805', '--surface': '#0B120B', '--surface-2': '#0F1A0F', '--surface-3': '#142414', '--text': '#B8FFB8', '--muted': '#6FBF6F', '--outline': '#1F3A1F',
+      '--brand': 'linear-gradient(135deg, #0B1A0B 0%, #030603 100%)', '--glow': '#39FF14', '--glow-a': 'rgba(57,255,20,.4)', '--accent': '#39FF14' });
+  }
+  const ts = (TEXT_SIZES.find((x) => x[0] === ap.textSize) || TEXT_SIZES[0])[2];
+  // Tamanho do texto: amplia o app inteiro (as medidas da página são em px).
+  root.style.zoom = ts === 1 ? '' : String(ts);
+  if (style !== 'VIDRO' && style !== 'GRADIENTE') v['--bg-solid'] = v['--bg'];
   for (const [k, val] of Object.entries(v)) root.style.setProperty(k, val);
-  if (style !== 'VIDRO') root.style.setProperty('--bg-solid', v['--bg']);
   root.dataset.style = style.toLowerCase();
   root.style.colorScheme = dark ? 'dark' : 'light';
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0D0E14' : '#F5F5FA');
