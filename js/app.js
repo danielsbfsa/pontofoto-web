@@ -949,6 +949,9 @@ async function handlePhoto(file, fromCamera = false) {
   try { res = await readReceipt(file, loading, data.settings.layout || null); } catch (e) { console.error(e); }
   const r = res?.receipt || {};
   if (!r.date && fallbackDate && r.time !== null && r.time !== undefined) r.date = fallbackDate;
+  // Data que faz sentido: ex.: 30/01 lido numa foto tirada hoje (30/11) vira 30/11.
+  let dateFix = null;
+  if (r.date) { const fx = L.plausibleDate(r.date, res?.dateCandidates || [], nowDT(), fromCamera); if (fx !== r.date) { dateFix = `Li ${dm(r.date)} no comprovante e corrigi para ${dm(fx)}.`; r.date = fx; } }
   const readOk = !!(r.date && r.time !== null && r.time !== undefined);
   const suspect = readOk ? L.suspiciousRead(r.date, r.time, nowDT(), fromCamera) : null;
   const review = !readOk || res?.uncertain || !!suspect;
@@ -974,7 +977,7 @@ async function handlePhoto(file, fromCamera = false) {
     data.lastReadId = entry.id;
     save(); ui.tab = 'hoje'; render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    toast(`${typeLabel(entry.type)} ${dm(r.date)} às ${L.hm(r.time)} registrada${otherDay ? `\n${otherDay}` : ''}${warn ? `\n${warn}` : ''}`, {
+    toast(`${typeLabel(entry.type)} ${dm(r.date)} às ${L.hm(r.time)} registrada${dateFix ? `\n${dateFix}` : ''}${otherDay ? `\n${otherDay}` : ''}${warn ? `\n${warn}` : ''}`, {
       label: 'Desfazer', run: () => { data.punches = data.punches.filter((p) => p.id !== entry.id); data.lastReadId = null; S.deletePhoto(photoId); save(); render(); },
     });
   } else {

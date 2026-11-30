@@ -355,7 +355,8 @@ function* matches(rx, text, prevForbidden) {
 
 /** Interpreta o texto do comprovante: data, hora (minutos), NSR — e nome/empresa só para conferência (não são salvos). */
 export function parseReceipt(rawText, today = null) {
-  const text = joinLines(rawText);
+  // "30/1 1/2026": os dois "1" finos da impressora térmica às vezes saem separados.
+  const text = joinLines(rawText).replace(/(\d{1,2}\s?\/\s?\d)\s(\d\s?\/\s?\d{2,4})/g, '$1$2');
   if (!text) return {};
   const now = today || (() => { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; })();
   const lines = String(rawText).toUpperCase().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -1119,4 +1120,41 @@ export function liveDelta(s, config, now) {
   const lastOut = minutesOf(p[p.length - 1].dateTime), nowM = minutesOf(now);
   const closed = p.length >= 4 || s.expectedMinutes <= 360 || nowM - lastOut > (config.lunch || 60) + 30;
   return closed ? delta : 0;
+}
+
+// ---------------- data que faz sentido (igual ao Android: WorkHoursCalculator.plausibleDate) ----------------
+function plausibleOn(d, now, fromCamera) {
+  const today = now.slice(0, 10);
+  return fromCamera ? d === today || (d === addDays(today, -1) && minutesOf(now) < 360) : d <= today && d >= addDays(today, -62);
+}
+const DIGIT_SWAPS = { 0: '86', 1: '7', 2: '7', 3: '8', 4: '9', 5: '6', 6: '508', 7: '12', 8: '0369', 9: '48' };
+function numVariants(n) {
+  const s = pad2(n), out = new Set([n]);
+  if (n >= 1 && n <= 9) { out.add(n * 10 + 1); out.add(10 + n); out.add(n * 11); }
+  if (s[0] === s[1]) out.add(Number(s[0]));
+  if (n >= 10) { out.add(Number(s[0])); out.add(Number(s[1])); }
+  for (let k = 0; k < 2; k++) for (const c of DIGIT_SWAPS[s[k]] || '') out.add(Number(s.slice(0, k) + c + s.slice(k + 1)));
+  if (s[0] === '0') out.add(Number('1' + s[1]));
+  return out;
+}
+/**
+ * Data do comprovante mais provável: se a lida não faz sentido (ex.: 30/01 numa foto tirada hoje, 30/11), usa outra
+ * leitura das passadas do OCR ou uma variação típica de erro que faça sentido. Senão devolve a lida (o app pede para conferir).
+ */
+export function plausibleDate(read, candidates, now, fromCamera) {
+  if (plausibleOn(read, now, fromCamera)) return read;
+  const today = now.slice(0, 10);
+  const dist = (d) => Math.abs(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) - Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10)));
+  const count = new Map();
+  for (const c of candidates || []) if (c && plausibleOn(c, now, fromCamera)) count.set(c, (count.get(c) || 0) + 1);
+  if (count.size) return [...count.entries()].sort((a, b) => b[1] - a[1] || dist(a[0]) - dist(b[0]))[0][0];
+  const [y, m, d] = read.split('-').map(Number);
+  const vars = [];
+  for (const dd of numVariants(d)) for (const mm of numVariants(m)) for (const yy of new Set([y, Number(today.slice(0, 4))])) {
+    if ((dd !== d) + (mm !== m) > 1) continue;
+    if (!isValidDate(yy, mm, dd)) continue;
+    const iso = `${yy}-${pad2(mm)}-${pad2(dd)}`;
+    if (plausibleOn(iso, now, fromCamera)) vars.push(iso);
+  }
+  return vars.sort((a, b) => dist(a) - dist(b))[0] || read;
 }

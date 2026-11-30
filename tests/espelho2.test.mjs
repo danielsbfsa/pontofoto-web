@@ -104,3 +104,13 @@ test('banco em tempo real: extra entra na hora, débito só com o dia encerrado'
   assert.equal(L.liveDelta({ expectedMinutes: 480, workedMinutes: 240, punches: [P('07:00'), P('11:00')], openSince: null }, cfg, '2026-11-30T11:30'), 0); // no almoço
   assert.equal(L.liveDelta({ expectedMinutes: 480, workedMinutes: 420, punches: [P('07:00'), P('11:00'), P('12:00'), P('15:00')], openSince: null }, cfg, '2026-11-30T15:05'), -60); // saiu cedo
 });
+
+test('data do comprovante que faz sentido (30/01 lido numa foto de 30/11)', () => {
+  const now = '2026-11-30T09:50';
+  assert.equal(L.plausibleDate('2026-01-30', [], now, true), '2026-11-30');
+  assert.equal(L.plausibleDate('2026-01-30', ['2026-01-30', '2026-11-30'], now, true), '2026-11-30');
+  assert.equal(L.plausibleDate('2026-11-28', [], now, false), '2026-11-28');
+  assert.equal(L.plausibleDate('2025-03-14', [], now, true), '2025-03-14');
+  const r = L.parseReceipt('COMPROVANTE DE REGISTRO DE PONTO DO TRABALHADOR\nNSR:000045 DATA:30/1 1/2026 HO\nRA:07:50 AD:XXXXXXXX', '2026-11-30');
+  assert.equal(r.date, '2026-11-30'); assert.equal(r.time, 7 * 60 + 50);
+});

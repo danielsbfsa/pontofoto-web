@@ -247,7 +247,8 @@ export async function readReceipt(file, onStatus, profile = null) {
   // Privacidade: a foto só é guardada com CPF, nome, empresa e endereço cobertos por tarja.
   redact(canvas, passes.flatMap((p) => sensitiveBoxes(p, personalWords(receipt))), passes.flatMap(protectedBoxes));
   const photoBlob = await canvasToBlob(canvas);
-  return { receipt, box: box ? box.map((v) => v.toFixed(4)).join(',') : null, photoBlob, lines, uncertain };
+  const dateCandidates = dv.map((x) => x.value).filter(Boolean);
+  return { receipt, box: box ? box.map((v) => v.toFixed(4)).join(',') : null, photoBlob, lines, uncertain, dateCandidates };
 }
 
 /** Lê só um pedaço do canvas ([b] em frações), ampliado. */
