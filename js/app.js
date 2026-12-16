@@ -195,9 +195,24 @@ function homeView() {
       ${(ap().focus || 'RELOGIO') !== 'BOTAO' ? `<button class="btn white block" style="margin-top:18px" data-act="punch">${icon('punch')} Bater ponto · ${typeLabel(suggested)}</button>` : ''}
     </div>
 
-    ${t >= L.DATE_42 && !(data.settings.phases || []).length && data.settings.weekly.reduce((a, b) => a + b, 0) > 42 * 60 && !data.settings.jornadaPromptOff
-      ? `<div class="card"><div class="h3">Sua jornada mudou?</div><div class="small muted">O app ainda está usando ${dur(data.settings.weekly.reduce((a, b) => a + b, 0))} por semana. Se a sua empresa já passou para 42 h, cadastre a jornada nova com a data em que começou: a previsão de saída e o banco passam a usar o horário novo, e os dias antes continuam como eram.</div>
-        <div class="row" style="gap:14px;margin-top:8px"><button class="link" data-act="jorNew">Cadastrar jornada nova</button><button class="link" data-act="jorPromptOff">Não mudou</button></div></div>` : ''}
+    ${t >= L.DATE_42 && !(data.settings.phases || []).length && !data.settings.jornadaPromptOff ? (() => {
+      const tot = data.settings.weekly.reduce((a, b) => a + b, 0);
+      return tot > 42 * 60
+        ? `<div class="card"><div class="h3">Sua jornada mudou?</div><div class="small muted">O app ainda está usando ${dur(tot)} por semana. Se a sua empresa já passou para 42 h, cadastre a jornada nova com a data em que começou: a previsão de saída e o banco passam a usar o horário novo, e os dias antes continuam como eram.</div>
+          <div class="row" style="gap:14px;margin-top:8px"><button class="link" data-act="jorNew">Cadastrar jornada nova</button><button class="link" data-act="jorPromptOff">Não mudou</button></div></div>`
+        : `<div class="card" style="box-shadow:inset 0 0 0 2px var(--saida)"><div class="h3">A jornada de ${dur(tot)} está valendo para todo o histórico</div><div class="small muted">Se ela começou agora (ex.: 16/12), os dias de antes estão sendo contados com a carga nova e o banco fica errado. Diga desde quando ela vale e qual era a jornada antiga.</div>
+          <div class="row" style="gap:14px;margin-top:8px"><button class="btn" data-act="jorNew">Corrigir agora</button><button class="link" data-act="jorPromptOff">Sempre foi assim</button></div></div>`;
+    })() : ''}
+    ${(() => {
+      // já cadastrou a mudança, mas a jornada de antes também ficou com a carga nova: o passado segue errado
+      const ph = [...(data.settings.phases || [])].sort((a, b) => a.from.localeCompare(b.from))[0];
+      const tot = data.settings.weekly.reduce((a, b) => a + b, 0);
+      if (!ph || ph.from < L.DATE_42 || data.settings.basePromptOff || tot > 42 * 60 || tot > ph.weekly.reduce((a, b) => a + b, 0)) return '';
+      return `<div class="card" style="box-shadow:inset 0 0 0 2px var(--saida)"><div class="h3">Confira a jornada de antes de ${dm(ph.from)}</div>
+        <div class="small muted">Ela está com ${dur(tot)} por semana, igual ou menor que a nova. Se antes era 44 h, os dias anteriores estão contando a menos e o banco fica errado.</div>
+        <div class="chips" style="margin-top:8px">${PREV_OPTS.map(([w, l], i) => `<button class="chip" data-act="basePick" data-i="${i}">${l}</button>`).join('')}</div>
+        <button class="link" style="margin-top:6px" data-act="basePromptOff">Está certa</button></div>`;
+    })()}
     ${next.length && !hid('PROXIMOS') ? nextCard(next, extraGoal, L.scheduleOn(t, c)) : ''}
 
     ${hid('RESUMO') ? '' : `<div class="grid2">
@@ -321,16 +336,21 @@ function jornadaCard() {
     <button class="btn block" style="margin-top:8px" data-act="jorNew">Mudar a jornada a partir de uma data</button></div>`;
 }
 const JOR_PRESETS = [['44 h · 8h48 seg–sex', 528, 0], ['42 h · 8h24 seg–sex', 504, 0], ['40 h · 8h seg–sex', 480, 0], ['44 h · 8h seg–sex + 4h sáb', 480, 240], ['42 h · 7h seg–sáb', 420, 420]];
-const PREV_OPTS = [[[528, 528, 528, 528, 528, 0, 0], '44 h · 8h48 seg–sex'], [[480, 480, 480, 480, 480, 240, 0], '44 h · 8h + 4h sáb'], [[480, 480, 480, 480, 480, 0, 0], '40 h · 8h seg–sex']];
+const PREV_OPTS = [[[540, 540, 540, 540, 480, 0, 0], '44 h · 9h seg–qui + 8h sex'], [[528, 528, 528, 528, 528, 0, 0], '44 h · 8h48 seg–sex'], [[480, 480, 480, 480, 480, 240, 0], '44 h · 8h + 4h sáb'], [[480, 480, 480, 480, 480, 0, 0], '40 h · 8h seg–sex']];
+/** Opções da jornada antiga: "como está hoje" só aparece se a atual ainda for a antiga (mais de 42 h). */
+function prevOptions() {
+  const w = data.settings.weekly, tot = w.reduce((a, b) => a + b, 0);
+  return [...(tot > 42 * 60 ? [[w, `Como está hoje (${dur(tot)})`]] : []), ...PREV_OPTS]
+    .filter((x, i, arr) => arr.findIndex((y) => JSON.stringify(y[0]) === JSON.stringify(x[0])) === i);
+}
 function jornadaSheet(o) {
   const total = o.days.reduce((a, d) => a + L.scheduleMinutes(d), 0);
-  const prevOpts = o.prev ? [[data.settings.weekly, `Como está hoje (${dur(data.settings.weekly.reduce((a, b) => a + b, 0))})`], ...PREV_OPTS]
-    .filter((x, i, arr) => arr.findIndex((y) => JSON.stringify(y[0]) === JSON.stringify(x[0])) === i) : [];
+  const prevOpts = o.prev ? prevOptions() : [];
   return sheet(`<div class="h2">${o.title}</div>
     ${o.from !== null ? `<label class="field" style="margin-top:10px"><span>Vale a partir de</span><input type="date" id="jor-from" value="${o.from}"></label>
       <div class="xs muted">Os dias antes dessa data continuam com a jornada anterior.</div>`
       : '<div class="small muted" style="margin-top:6px">Esta é a jornada que valia antes da primeira mudança. Corrija aqui se o banco do passado estiver errado.</div>'}
-    ${o.prev ? `<div class="card" style="margin-top:10px"><b>Antes dessa data, sua jornada era:</b><div class="xs muted">Escolha a antiga para o banco do passado ficar certo.</div>
+    ${o.prev ? `<div class="card" style="margin-top:10px${o.prevSel ? '' : ';box-shadow:inset 0 0 0 2px var(--saida)'}"><b>Antes dessa data, sua jornada era:</b><div class="xs muted">Escolha a antiga para o banco do passado ficar certo.</div>
       <div class="chips" style="margin-top:6px">${prevOpts.map(([w, l], i) => `<button class="chip ${JSON.stringify(o.prevSel) === JSON.stringify(w) ? 'on' : ''}" data-act="jorPrev" data-i="${i}">${l}</button>`).join('')}</div></div>` : ''}
     <div class="label" style="margin-top:10px">Modelos</div>
     <div class="chips">${JOR_PRESETS.map(([l], i) => `<button class="chip" data-act="jorPreset" data-i="${i}">${l}</button>`).join('')}</div>
@@ -1535,7 +1555,9 @@ const actions = {
     const st = data.settings, t = today(), cur = L.phaseOn(t, st.phases);
     const base = cur ? (cur.schedule || schedFromWeekly(cur.weekly, st.lunch)) : (st.baseSchedule || schedFromWeekly(st.weekly, st.lunch));
     const first = !(st.phases || []).length;
-    openOverlay({ kind: 'jornada', title: 'Mudar a jornada', from: t, days: base.map((d) => d && { ...d }), editing: null, prev: first, prevSel: first ? st.weekly : null });
+    // jornada atual já é a nova (≤ 42 h): a antiga precisa ser escolhida, senão o passado continua errado
+    const tot = st.weekly.reduce((a, b) => a + b, 0);
+    openOverlay({ kind: 'jornada', title: 'Mudar a jornada', from: t >= L.DATE_42 && first ? L.addDays(L.DATE_42, 1) : t, days: base.map((d) => d && { ...d }), editing: null, prev: first, prevSel: first && tot > 42 * 60 ? st.weekly : null });
   },
   jorEdit: (d) => {
     const st = data.settings;
@@ -1545,8 +1567,7 @@ const actions = {
   },
   jorPrev: (d) => {
     const o = ui.overlay, st = data.settings;
-    const opts = [[st.weekly], ...PREV_OPTS].filter((x, i, arr) => arr.findIndex((y) => JSON.stringify(y[0]) === JSON.stringify(x[0])) === i);
-    o.prevSel = opts[Number(d.i)][0]; renderOverlay();
+    o.prevSel = prevOptions()[Number(d.i)][0]; renderOverlay();
   },
   jorPreset: (d) => {
     const o = ui.overlay, [, wd, sat] = JOR_PRESETS[Number(d.i)];
@@ -1559,6 +1580,7 @@ const actions = {
   jorSave: () => {
     const o = ui.overlay, st = data.settings;
     const from = o.from !== null ? (document.getElementById('jor-from')?.value || o.from) : null;
+    if (o.prev && !o.prevSel) { toast('Escolha qual era a jornada antes dessa data'); return; }
     if (from === null) {
       st.baseSchedule = o.days; st.weekly = o.days.map(L.scheduleMinutes);
     } else {
@@ -1569,6 +1591,8 @@ const actions = {
     save(); ui.overlay = null; render(); toast(from ? `Nova jornada vale a partir de ${dm(from)}` : 'Jornada de antes salva');
   },
   jorDelete: () => { const o = ui.overlay; data.settings.phases = (data.settings.phases || []).filter((p) => p.from !== o.editing); save(); ui.overlay = null; render(); toast('Mudança apagada'); },
+  basePick: (d) => { const w = PREV_OPTS[Number(d.i)][0]; data.settings.weekly = [...w]; data.settings.baseSchedule = null; save(); render(); toast(`Jornada de antes corrigida: ${dur(w.reduce((a, b) => a + b, 0))}`); },
+  basePromptOff: () => { data.settings.basePromptOff = true; save(); render(); },
   jorPromptOff: () => { data.settings.jornadaPromptOff = true; save(); render(); },
   jorTimes: (d) => { const [a, b] = d.v.split('-'); ui.overlay.days = [0, 1, 2, 3, 4, 5, 6].map((i) => (i < 5 ? { start: a, end: b, lunch: 60 } : null)); renderOverlay(); },
   bankRule: (d) => { data.settings[d.k] = Number(d.v); save(); render(); },
