@@ -195,7 +195,10 @@ function homeView() {
       ${(ap().focus || 'RELOGIO') !== 'BOTAO' ? `<button class="btn white block" style="margin-top:18px" data-act="punch">${icon('punch')} Bater ponto · ${typeLabel(suggested)}</button>` : ''}
     </div>
 
-    ${next.length && !hid('PROXIMOS') ? nextCard(next, extraGoal) : ''}
+    ${t >= L.DATE_42 && !(data.settings.phases || []).length && data.settings.weekly.reduce((a, b) => a + b, 0) > 42 * 60 && !data.settings.jornadaPromptOff
+      ? `<div class="card"><div class="h3">Sua jornada mudou?</div><div class="small muted">O app ainda está usando ${dur(data.settings.weekly.reduce((a, b) => a + b, 0))} por semana. Se a sua empresa já passou para 42 h, cadastre a jornada nova com a data em que começou: a previsão de saída e o banco passam a usar o horário novo, e os dias antes continuam como eram.</div>
+        <div class="row" style="gap:14px;margin-top:8px"><button class="link" data-act="jorNew">Cadastrar jornada nova</button><button class="link" data-act="jorPromptOff">Não mudou</button></div></div>` : ''}
+    ${next.length && !hid('PROXIMOS') ? nextCard(next, extraGoal, L.scheduleOn(t, c)) : ''}
 
     ${hid('RESUMO') ? '' : `<div class="grid2">
       <div class="tile" data-act="tab" data-tab="banco"><div class="label">Banco agora</div><div class="v ${signClass(live)}">${fmt(live)}</div><div class="xs muted">${live !== bank ? `até ontem ${fmt(bank)} · hoje ${fmt(live - bank)}` : s.openSince && s.expectedMinutes > s.workedMinutes ? `faltam ${dur(s.expectedMinutes - s.workedMinutes)} hoje` : 'até ontem'}</div></div>
@@ -219,14 +222,15 @@ function homeView() {
 }
 
 /** Próximos pontos de hoje: jornada normal e o sugerido (com o extra da meta). */
-function nextCard(next, extra) {
+function nextCard(next, extra, sched = null) {
   const hasSug = next.some((x) => x.suggested !== null);
   const col = (m) => (m === null ? '' : L.hm(((m % 1440) + 1440) % 1440));
   return `<div class="card"><div class="row"><div class="h3 grow">Próximos pontos</div>${hasSug ? `<span class="xs accent-ink">meta +${dur(extra)}</span>` : ''}</div>
     <div class="np ${hasSug ? 'two' : ''}"><div class="label"></div><div class="label">Jornada</div>${hasSug ? '<div class="label">Sugerido</div>' : ''}
     ${next.map((x) => `<div class="np-l"><span class="dot" style="background:${x.kind === 'ENTRADA' || x.kind === 'VOLTA' ? 'var(--entrada)' : 'var(--saida)'}"></span>${x.label}</div>
       <div class="np-t">${col(x.normal)}</div>${hasSug ? `<div class="np-t" style="color:var(--primary)">${x.suggested !== null ? col(x.suggested) : '–'}</div>` : ''}`).join('')}</div>
-    <div class="xs muted" style="margin-top:6px">Conta ${dur(cfg().lunch || 0)} de almoço. Muda sozinho conforme você bate o ponto.</div></div>`;
+    ${sched ? `<div class="small" style="color:var(--primary);margin-top:6px">Seu horário hoje: ${sched.start} às ${sched.end} (${dur(L.scheduleMinutes(sched))} de carga)</div>` : ''}
+    <div class="xs muted" style="margin-top:6px">Conta ${dur(sched ? sched.lunch || 0 : cfg().lunch || 0)} de almoço. Muda sozinho conforme você bate o ponto.</div></div>`;
 }
 
 /** O que fica em destaque no cartão principal (Ajustes › Aparência). */
@@ -330,6 +334,8 @@ function jornadaSheet(o) {
       <div class="chips" style="margin-top:6px">${prevOpts.map(([w, l], i) => `<button class="chip ${JSON.stringify(o.prevSel) === JSON.stringify(w) ? 'on' : ''}" data-act="jorPrev" data-i="${i}">${l}</button>`).join('')}</div></div>` : ''}
     <div class="label" style="margin-top:10px">Modelos</div>
     <div class="chips">${JOR_PRESETS.map(([l], i) => `<button class="chip" data-act="jorPreset" data-i="${i}">${l}</button>`).join('')}</div>
+    <div class="label" style="margin-top:10px">Horários comuns de 42 h (seg–sex, 1 h de almoço)</div>
+    <div class="chips">${[['06:00', '15:24'], ['07:36', '17:00'], ['08:06', '17:30'], ['09:00', '18:24']].map(([a, b]) => `<button class="chip" data-act="jorTimes" data-v="${a}-${b}">${a} às ${b}</button>`).join('')}</div>
     <div class="h3" style="color:var(--primary);margin-top:8px">Total: ${dur(total)} por semana</div>
     ${o.days.map((d, i) => `<div class="row" style="padding:6px 0;gap:6px;flex-wrap:wrap"><b style="width:36px">${WD_SHORT[i]}</b>
       ${d ? `<input type="time" value="${d.start}" data-change="jorTime" data-i="${i}" data-k="start" style="width:96px">
@@ -1195,6 +1201,8 @@ function gigView() {
 
 /** Horários habituais que valem na data (a etapa da redução pode ter trocado). */
 function activeTimes(date) {
+  const sc = L.scheduleOn(date, cfg());
+  if (sc) return L.schedulePlanned(sc);
   const ph = [...(data.settings.phases || [])].sort((a, b) => a.from.localeCompare(b.from)).filter((p) => p.from <= date && p.punchTimes).pop();
   return ph ? ph.punchTimes : (remSettings().punchTimes || []);
 }
@@ -1561,6 +1569,8 @@ const actions = {
     save(); ui.overlay = null; render(); toast(from ? `Nova jornada vale a partir de ${dm(from)}` : 'Jornada de antes salva');
   },
   jorDelete: () => { const o = ui.overlay; data.settings.phases = (data.settings.phases || []).filter((p) => p.from !== o.editing); save(); ui.overlay = null; render(); toast('Mudança apagada'); },
+  jorPromptOff: () => { data.settings.jornadaPromptOff = true; save(); render(); },
+  jorTimes: (d) => { const [a, b] = d.v.split('-'); ui.overlay.days = [0, 1, 2, 3, 4, 5, 6].map((i) => (i < 5 ? { start: a, end: b, lunch: 60 } : null)); renderOverlay(); },
   bankRule: (d) => { data.settings[d.k] = Number(d.v); save(); render(); },
   reduction: () => {
     const ph = data.settings.phases || [];
