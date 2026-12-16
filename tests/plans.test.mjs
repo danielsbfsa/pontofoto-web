@@ -124,3 +124,18 @@ test('redução da jornada igual ao Android', () => {
   assert.equal(L.expectedFor('2026-12-14', { weekly: atual, phases: [p42] }), 528);
   assert.equal(L.expectedFor('2026-12-15', { weekly: atual, phases: [p42] }), 504);
 });
+
+test('jornada por período e regras do banco (igual ao Android)', () => {
+  const adm = { start: '07:36', end: '17:00', lunch: 60 };
+  assert.equal(L.scheduleMinutes(adm), 504);
+  const ph = L.phaseFromSchedule('2026-12-16', [adm, adm, adm, adm, adm, null, null]);
+  assert.equal(ph.weekly.reduce((a, b) => a + b), 42 * 60);
+  const c = { weekly: [528, 528, 528, 528, 528, 0, 0], phases: [ph], tolerance: 10, holidays: new Set() };
+  assert.equal(L.expectedFor('2026-12-15', c), 528); assert.equal(L.expectedFor('2026-12-16', c), 504);
+  assert.deepEqual(L.schedulePlanned(adm), ['07:36', '11:46', '12:46', '17:00']);
+  const cfg = { weekly: [480, 480, 480, 480, 480, 0, 0], tolerance: 10, holidays: new Set(), extraFactorWeekday: 1.5, dailyExtraCap: 60 };
+  const P = (hm) => ({ id: hm, dateTime: `2026-12-16T${hm}`, type: 'ENTRADA', source: 'MANUAL_PUNCH' });
+  assert.equal(L.summarize('2026-12-16', [P('07:00'), P('12:00'), P('13:00'), P('18:00')], null, cfg).balanceMinutes, 90);
+  assert.equal(L.summarize('2026-12-16', [P('08:00'), P('15:00')], null, cfg).balanceMinutes, -60);
+  assert.equal(L.extraValue(120, '2026-12-19', false, { ...cfg, extraFactorSaturday: 2, dailyExtraCap: 0 }), 240);
+});

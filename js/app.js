@@ -28,6 +28,8 @@ const holidaySettings = () => ({ uf: data.settings.uf, city: data.settings.city,
   disabledHolidays: data.settings.disabledHolidays || [], includeOptional: !!data.settings.includeOptional,
   confirmedHolidays: data.settings.confirmedHolidays || [] });
 const cfg = () => L.applyAppointments({ weekly: data.settings.weekly, phases: data.settings.phases || [], tolerance: data.settings.tolerance, lunch: data.settings.lunch,
+  baseSchedule: data.settings.baseSchedule || null, extraFactorWeekday: data.settings.extraFactorWeekday || 1, extraFactorSaturday: data.settings.extraFactorSaturday || 1,
+  dailyExtraCap: data.settings.dailyExtraCap || 0,
   holidays: new Set(Object.keys(hmap())), autoDouble: data.settings.autoDouble !== false }, data.appointments || []);
 const strategy = () => data.settings.strategy || { even: true, sat: 0, sun: 0, alt: 0 };
 const nowDT = () => L.localNow();
@@ -286,6 +288,72 @@ function customDaysBlock(goal, bank, t, c, o) {
     <button class="btn block" style="margin-top:10px" data-act="useDays" ${sel.length ? '' : 'disabled'}>Usar os dias marcados</button>`;
 }
 
+// ---------------- jornada por período (igual ao Android: JornadaUi.kt) ----------------
+function schedFromWeekly(weekly, lunch, start = '08:00') {
+  return weekly.map((m) => { if (m <= 0) return null; const l = m > 360 ? lunch : 0; return { start, end: L.hm((L.minutesOf('2000-01-01T' + start) + m + l) % 1440), lunch: l }; });
+}
+function describeSched(sc, weekly) {
+  if (!sc) return weekly.map((m, i) => m ? `${WD_SHORT[i]} ${dur(m)}` : '').filter(Boolean).join(' · ');
+  const groups = new Map();
+  sc.forEach((d, i) => { if (!d) return; const k = `${d.start}–${d.end}`; groups.set(k, [...(groups.get(k) || []), i]); });
+  return [...groups.entries()].map(([k, ds]) => `${ds.length > 2 && ds[ds.length - 1] - ds[0] === ds.length - 1 ? `${WD_SHORT[ds[0]]}–${WD_SHORT[ds[ds.length - 1]]}` : ds.map((i) => WD_SHORT[i]).join(', ')} ${k}`).join(' · ');
+}
+/** Banco no fim do dia (com os ajustes até ele). */
+function bankEndOf(d) {
+  return L.bank(byDate(), data.marks, cfg(), data.adjustments, data.settings.checkpoint, L.addDays(d, 1), d);
+}
+
+function jornadaCard() {
+  const st = data.settings, t = today();
+  const phases = [...(st.phases || [])].sort((a, b) => a.from.localeCompare(b.from));
+  const cur = L.phaseOn(t, phases);
+  const row = (title, total, detail, isCur, act, from = '') => `<div class="row tap" style="padding:8px 0" data-act="${act}" data-from="${from}"><div class="grow"><b>${title}</b>${isCur ? ' <span class="xs pos">vale hoje</span>' : ''}
+    <div class="xs muted">${esc(detail)}</div></div><div class="h3" style="color:var(--primary)">${dur(total)}/sem</div></div>`;
+  return `<div class="card"><div class="h3">Jornada</div>
+    <div class="small muted">Cada mudança vale a partir da data escolhida. Os dias antes dela continuam com a jornada antiga, então o banco do passado não muda.</div>
+    ${phases.length ? '' : '<div class="small" style="color:var(--saida);margin-top:6px">Sua jornada mudou (ex.: 42 h desde 16/12)? Toque em "Mudar a jornada a partir de uma data". Mudar a jornada atual direto refaz todo o histórico.</div>'}
+    ${row(phases.length ? `Até ${dmy(L.addDays(phases[0].from, -1))}` : 'Jornada atual', st.weekly.reduce((a, b) => a + b, 0), describeSched(st.baseSchedule, st.weekly), !cur, 'jorEdit', '')}
+    ${phases.map((p) => row(`A partir de ${dmy(p.from)}${p.from > t ? ' (futuro)' : ''}`, p.weekly.reduce((a, b) => a + b, 0), describeSched(p.schedule, p.weekly), p === cur, 'jorEdit', p.from)).join('')}
+    <button class="btn block" style="margin-top:8px" data-act="jorNew">Mudar a jornada a partir de uma data</button></div>`;
+}
+const JOR_PRESETS = [['44 h · 8h48 seg–sex', 528, 0], ['42 h · 8h24 seg–sex', 504, 0], ['40 h · 8h seg–sex', 480, 0], ['44 h · 8h seg–sex + 4h sáb', 480, 240], ['42 h · 7h seg–sáb', 420, 420]];
+const PREV_OPTS = [[[528, 528, 528, 528, 528, 0, 0], '44 h · 8h48 seg–sex'], [[480, 480, 480, 480, 480, 240, 0], '44 h · 8h + 4h sáb'], [[480, 480, 480, 480, 480, 0, 0], '40 h · 8h seg–sex']];
+function jornadaSheet(o) {
+  const total = o.days.reduce((a, d) => a + L.scheduleMinutes(d), 0);
+  const prevOpts = o.prev ? [[data.settings.weekly, `Como está hoje (${dur(data.settings.weekly.reduce((a, b) => a + b, 0))})`], ...PREV_OPTS]
+    .filter((x, i, arr) => arr.findIndex((y) => JSON.stringify(y[0]) === JSON.stringify(x[0])) === i) : [];
+  return sheet(`<div class="h2">${o.title}</div>
+    ${o.from !== null ? `<label class="field" style="margin-top:10px"><span>Vale a partir de</span><input type="date" id="jor-from" value="${o.from}"></label>
+      <div class="xs muted">Os dias antes dessa data continuam com a jornada anterior.</div>`
+      : '<div class="small muted" style="margin-top:6px">Esta é a jornada que valia antes da primeira mudança. Corrija aqui se o banco do passado estiver errado.</div>'}
+    ${o.prev ? `<div class="card" style="margin-top:10px"><b>Antes dessa data, sua jornada era:</b><div class="xs muted">Escolha a antiga para o banco do passado ficar certo.</div>
+      <div class="chips" style="margin-top:6px">${prevOpts.map(([w, l], i) => `<button class="chip ${JSON.stringify(o.prevSel) === JSON.stringify(w) ? 'on' : ''}" data-act="jorPrev" data-i="${i}">${l}</button>`).join('')}</div></div>` : ''}
+    <div class="label" style="margin-top:10px">Modelos</div>
+    <div class="chips">${JOR_PRESETS.map(([l], i) => `<button class="chip" data-act="jorPreset" data-i="${i}">${l}</button>`).join('')}</div>
+    <div class="h3" style="color:var(--primary);margin-top:8px">Total: ${dur(total)} por semana</div>
+    ${o.days.map((d, i) => `<div class="row" style="padding:6px 0;gap:6px;flex-wrap:wrap"><b style="width:36px">${WD_SHORT[i]}</b>
+      ${d ? `<input type="time" value="${d.start}" data-change="jorTime" data-i="${i}" data-k="start" style="width:96px">
+        <span class="xs muted">às</span><input type="time" value="${d.end}" data-change="jorTime" data-i="${i}" data-k="end" style="width:96px">
+        <select data-change="jorLunch" data-i="${i}">${[0, 15, 30, 45, 60, 75, 90, 120].map((m) => `<option value="${m}" ${d.lunch === m ? 'selected' : ''}>${m ? `almoço ${dur(m)}` : 'sem almoço'}</option>`).join('')}</select>
+        <b class="grow" style="text-align:right">${dur(L.scheduleMinutes(d))}</b>` : '<span class="grow muted">folga</span>'}
+      <input type="checkbox" data-change="jorOn" data-i="${i}" ${d ? 'checked' : ''} aria-label="Trabalha" style="width:22px;height:22px"></div>`).join('')}
+    ${o.days.some(Boolean) ? '<button class="link" data-act="jorCopy">Usar o horário do 1º dia em todos os dias de trabalho</button>' : ''}
+    <div class="grid2" style="margin-top:14px">${o.editing ? '<button class="btn outline" data-act="jorDelete">Apagar mudança</button>' : '<button class="btn outline" data-act="close">Cancelar</button>'}
+      <button class="btn" data-act="jorSave">Salvar</button></div>`);
+}
+
+function bankRulesCard() {
+  const st = data.settings;
+  const f = [[1, '1 h = 1 h'], [1.5, '1 h = 1h30 (50%)'], [2, '1 h = 2 h (100%)']];
+  const chips = (key, cur) => f.map(([v, l]) => `<button class="chip ${(cur || 1) === v ? 'on' : ''}" data-act="bankRule" data-k="${key}" data-v="${v}">${l}</button>`).join('');
+  return `<div class="card"><div class="h3">Regras do banco</div>
+    <div class="small muted">Como a sua empresa conta a hora extra no banco. Débitos não mudam; domingos e feriados seguem em dobro.</div>
+    <div class="label" style="margin-top:8px">Hora extra em dia útil</div><div class="chips">${chips('extraFactorWeekday', st.extraFactorWeekday)}</div>
+    <div class="label" style="margin-top:8px">Hora extra no sábado</div><div class="chips">${chips('extraFactorSaturday', st.extraFactorSaturday)}</div>
+    <div class="label" style="margin-top:8px">Limite de extra por dia</div><div class="chips">${[[0, 'sem limite'], [60, '1 h'], [120, '2 h'], [180, '3 h'], [240, '4 h']].map(([v, l]) =>
+      `<button class="chip ${(st.dailyExtraCap || 0) === v ? 'on' : ''}" data-act="bankRule" data-k="dailyExtraCap" data-v="${v}">${l}</button>`).join('')}</div></div>`;
+}
+
 /** Redução da jornada (42 h e depois 40 h): a jornada nova passa a valer sozinha na data. */
 function reductionCard() {
   const ph = data.settings.phases || [];
@@ -396,8 +464,10 @@ function historyView() {
         if (!d) return '<div></div>';
         const future = d.date > t;
         const cls = ['c', d.dayType ? 'spec' : d.punches.length ? 'rec' : '', d.date === t ? 'today' : '', future ? 'future' : ''].join(' ');
-        const dot = !d.punches.length && !d.dayType || d.date === t ? 'transparent' : d.balanceMinutes > 0 ? 'var(--positive)' : d.balanceMinutes < 0 ? 'var(--negative)' : 'var(--muted)';
-        return `<div class="${cls}" ${future ? '' : `data-act="day" data-date="${d.date}"`}>${Number(d.date.slice(8))}<i style="background:${dot}"></i></div>`;
+        // saldo do dia direto no calendário (+0:23, −0:15)
+        const has = !future && (d.punches.length || d.dayType);
+        const bal = has ? `<small class="${d.balanceMinutes > 0 ? 'pos' : d.balanceMinutes < 0 ? 'neg' : 'muted'}">${d.incomplete ? 'falta' : d.balanceMinutes ? fmt(d.balanceMinutes) : '0'}</small>` : '<small>&nbsp;</small>';
+        return `<div class="${cls}" ${future ? '' : `data-act="day" data-date="${d.date}"`}>${Number(d.date.slice(8))}${bal}</div>`;
       }).join('')}</div>
       <div class="row xs muted" style="margin-top:8px;gap:14px"><span>● <span class="pos">positivo</span></span><span>● <span class="neg">negativo</span></span><span style="color:var(--primary)">■ dia especial</span></div></div>
     ${withRec.length ? withRec.map((d) => `<div class="card tight tap row" data-act="day" data-date="${d.date}">
@@ -569,13 +639,8 @@ function settingsView() {
       <label class="check"><input type="checkbox" data-change="keepPhotos" ${st.keepPhotos === false ? '' : 'checked'}><div><b>Guardar foto do comprovante</b> (com tarja). Desligado: só o horário fica salvo.</div></label>
       <div class="row" style="gap:12px;flex-wrap:wrap;margin-top:6px"><button class="link" data-act="clearPhotos">Apagar fotos</button><button class="link" style="color:var(--neg,#d33)" data-act="wipeAll">Apagar todos os dados</button>
       <a class="link" href="privacidade.html" target="_blank">Política de privacidade</a></div></div>
-    <div class="card"><div class="h3">Jornada por dia</div><div class="small muted">Total: ${dur(st.weekly.reduce((a, b) => a + b, 0))} por semana</div>
-      <div class="chips" style="margin:10px 0">${presets.map(([l, v], i) => `<button class="chip ${JSON.stringify(v) === JSON.stringify(st.weekly) ? 'on' : ''}" data-act="preset" data-i="${i}">${l}</button>`).join('')}</div>
-      ${st.weekly.map((m, i) => `<div class="row" style="padding:4px 0"><div class="grow">${WD_LONG[i]}</div>
-        <div class="stepper"><button class="icon-btn" data-act="weekly" data-i="${i}" data-d="-30">${icon('minus')}</button>
-        <input type="time" value="${L.hm(Math.min(m, 1439))}" data-change="weekly" data-i="${i}">
-        <button class="icon-btn" data-act="weekly" data-i="${i}" data-d="30">${icon('plus')}</button></div></div>`).join('')}
-      <div class="xs muted">00:00 = folga. Toque no horário para digitar um valor exato.</div></div>
+    ${jornadaCard()}
+    ${bankRulesCard()}
     <div class="card"><div class="h3">Tolerância diária</div><div class="small muted" style="margin-bottom:8px">Diferenças de até ${st.tolerance} min no dia não entram no banco (CLT: até 10 min).</div>
       ${stepper('tolerance', st.tolerance, `${st.tolerance} min`)}</div>
     <div class="card"><div class="h3">Intervalo de almoço</div><div class="small muted" style="margin-bottom:8px">Usado na previsão de saída enquanto você ainda não saiu para o almoço.</div>
@@ -724,6 +789,11 @@ function overlayView() {
           <div><div class="label">Saldo</div><div class="h3 ${signClass(s.balanceMinutes)}">${fmt(s.balanceMinutes)}</div></div></div>
         <div style="margin-top:10px">${s.punches.length ? timeline(s.punches) : '<div class="muted">Nenhuma marcação neste dia.</div>'}</div>
         ${s.incomplete ? '<div class="small neg">Há uma marcação sem par neste dia.</div>' : ''}
+        ${d < today() || s.punches.length ? (() => { const b = bankEndOf(d); return `<div class="row tile" style="margin-top:10px"><div class="grow"><div class="label">Banco no fim deste dia</div><div class="h3 ${signClass(b)}">${fmt(b)}</div></div>
+          <button class="link" data-act="dayBankEdit" data-date="${d}">Ajustar</button></div>
+          ${o.editBank ? `<div class="card" style="margin-top:8px"><div class="small muted">Digite o saldo certo no fim deste dia (ex.: -83:53 ou 12:30). O app lança a diferença como ajuste nesse dia.</div>
+            <label class="field" style="margin-top:8px"><span>Saldo (h:mm)</span><input id="daybank" value="${fmt(b).replace('+', '')}" inputmode="text" style="font-size:16px"></label>
+            <div id="daybank-err" class="small neg"></div><button class="btn block" style="margin-top:8px" data-act="dayBankSave" data-date="${d}">Salvar saldo</button></div>` : ''}`; })() : ''}
         ${isDoubleEligible(d, s.dayType) || s.holiday || s.doubled ? `<div style="margin-top:10px">${doubledToggle(d, s.doubled)}</div>` : ''}
         <div class="h3" style="margin-top:14px">Adicionar marcação neste dia</div>
         <div class="grid3" style="margin-top:8px"><button class="btn tonal" data-act="photoFor" data-date="${d}" data-cam="1">${icon('camera')} Foto</button>
@@ -761,6 +831,7 @@ function overlayView() {
         <div class="action" data-act="espCamera"><div class="badge" style="background:var(--primary-soft);color:var(--primary)">${icon('camera')}</div><div class="grow"><div class="h3">Fotografar agora</div><div class="small muted">Foto reta, nítida e sem reflexo</div></div></div></div>`);
     case 'espReview': return espReviewView(o);
     case 'reduction': return reductionSheet(o);
+    case 'jornada': return jornadaSheet(o);
     case 'strategy': {
       const goal = data.settings.goal;
       if (!goal) return '';
@@ -1444,6 +1515,53 @@ const actions = {
   remLead: (d) => { remSettings().punchLead = Number(d.v); save(); renderApp(); },
   remHolDays: (d) => { remSettings().holidayDaysBefore = Number(d.v); save(); renderApp(); },
   exportIcs: () => shareOrDownload(new Blob([buildIcs()], { type: 'text/calendar' }), 'pontofoto-lembretes.ics', 'Lembretes Ponto Foto'),
+  dayBankEdit: () => { ui.overlay.editBank = true; renderOverlay(); setTimeout(() => document.getElementById('daybank')?.focus(), 30); },
+  dayBankSave: (d) => {
+    const v = L.parseSignedHHmm(document.getElementById('daybank').value);
+    if (v === null || v === undefined || Number.isNaN(v)) { document.getElementById('daybank-err').textContent = 'Use h:mm, ex.: -83:53'; return; }
+    const delta = v - bankEndOf(d.date);
+    if (delta) data.adjustments.push({ id: S.newId(), referenceDate: d.date, minutesDelta: delta, reason: `Ajuste do saldo do dia ${dm(d.date)}` });
+    save(); ui.overlay.editBank = false; render(); renderOverlay(); toast(delta ? `Saldo de ${dm(d.date)} ajustado (${fmt(delta)})` : 'O saldo já era esse');
+  },
+  jorNew: () => {
+    const st = data.settings, t = today(), cur = L.phaseOn(t, st.phases);
+    const base = cur ? (cur.schedule || schedFromWeekly(cur.weekly, st.lunch)) : (st.baseSchedule || schedFromWeekly(st.weekly, st.lunch));
+    const first = !(st.phases || []).length;
+    openOverlay({ kind: 'jornada', title: 'Mudar a jornada', from: t, days: base.map((d) => d && { ...d }), editing: null, prev: first, prevSel: first ? st.weekly : null });
+  },
+  jorEdit: (d) => {
+    const st = data.settings;
+    if (!d.from) return openOverlay({ kind: 'jornada', title: 'Jornada de antes', from: null, days: (st.baseSchedule || schedFromWeekly(st.weekly, st.lunch)).map((x) => x && { ...x }), editing: null });
+    const p = (st.phases || []).find((x) => x.from === d.from);
+    openOverlay({ kind: 'jornada', title: `Jornada a partir de ${dmy(p.from)}`, from: p.from, days: (p.schedule || schedFromWeekly(p.weekly, st.lunch)).map((x) => x && { ...x }), editing: p.from });
+  },
+  jorPrev: (d) => {
+    const o = ui.overlay, st = data.settings;
+    const opts = [[st.weekly], ...PREV_OPTS].filter((x, i, arr) => arr.findIndex((y) => JSON.stringify(y[0]) === JSON.stringify(x[0])) === i);
+    o.prevSel = opts[Number(d.i)][0]; renderOverlay();
+  },
+  jorPreset: (d) => {
+    const o = ui.overlay, [, wd, sat] = JOR_PRESETS[Number(d.i)];
+    const ref = o.days.find(Boolean) || { start: '08:00', lunch: data.settings.lunch || 60 };
+    o.days = [0, 1, 2, 3, 4, 5, 6].map((i) => { const m = i < 5 ? wd : i === 5 ? sat : 0; if (!m) return null; const l = m > 360 ? (ref.lunch || 0) : 0;
+      return { start: ref.start, end: L.hm((L.minutesOf('2000-01-01T' + ref.start) + m + l) % 1440), lunch: l }; });
+    renderOverlay();
+  },
+  jorCopy: () => { const o = ui.overlay, ref = o.days.find(Boolean); o.days = o.days.map((x) => (x ? { ...ref } : null)); renderOverlay(); },
+  jorSave: () => {
+    const o = ui.overlay, st = data.settings;
+    const from = o.from !== null ? (document.getElementById('jor-from')?.value || o.from) : null;
+    if (from === null) {
+      st.baseSchedule = o.days; st.weekly = o.days.map(L.scheduleMinutes);
+    } else {
+      if (o.prev && o.prevSel && JSON.stringify(o.prevSel) !== JSON.stringify(st.weekly)) { st.weekly = [...o.prevSel]; st.baseSchedule = null; }
+      const ph = L.phaseFromSchedule(from, o.days);
+      st.phases = [...(st.phases || []).filter((p) => p.from !== o.editing && p.from !== from), ph].sort((a, b) => a.from.localeCompare(b.from));
+    }
+    save(); ui.overlay = null; render(); toast(from ? `Nova jornada vale a partir de ${dm(from)}` : 'Jornada de antes salva');
+  },
+  jorDelete: () => { const o = ui.overlay; data.settings.phases = (data.settings.phases || []).filter((p) => p.from !== o.editing); save(); ui.overlay = null; render(); toast('Mudança apagada'); },
+  bankRule: (d) => { data.settings[d.k] = Number(d.v); save(); render(); },
   reduction: () => {
     const ph = data.settings.phases || [];
     const mk = (target, from, i) => { const p = ph[i]; return { on: !!p || !ph.length, target, from: p ? p.from : from, method: p?.method || 'SAIR_CEDO', days: p?.days || [] }; };
@@ -1511,6 +1629,9 @@ document.addEventListener('change', (ev) => {
   else if (kind === 'optional') { data.settings.includeOptional = el.checked; save(); renderApp(); }
   else if (kind === 'rem') { remSettings()[el.dataset.k] = el.checked; save(); renderApp(); }
   else if (kind === 'remTime') { remSettings().punchTimes[Number(el.dataset.i)] = el.value || '00:00'; save(); }
+  else if (kind === 'jorTime') { const o = ui.overlay, d = o.days[Number(el.dataset.i)]; if (d && el.value) { d[el.dataset.k] = el.value; renderOverlay(); } }
+  else if (kind === 'jorLunch') { const d = ui.overlay.days[Number(el.dataset.i)]; if (d) { d.lunch = Number(el.value); renderOverlay(); } }
+  else if (kind === 'jorOn') { const o = ui.overlay, i = Number(el.dataset.i); o.days[i] = el.checked ? { ...(o.days.find(Boolean) || { start: '08:00', end: '17:00', lunch: data.settings.lunch || 60 }) } : null; renderOverlay(); }
   else if (kind === 'redOn') { ui.overlay.stages[Number(el.dataset.i)].on = el.checked; renderOverlay(); }
   else if (kind === 'custEven') { ui.overlay.custom.even = el.checked; renderOverlay(); }
 });

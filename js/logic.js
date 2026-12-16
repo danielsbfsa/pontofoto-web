@@ -145,7 +145,8 @@ export function summarize(date, dayPunches, mark, config, now = null) {
   const credited = doubled ? worked * 2 : worked;
   // dia com batida faltando não entra no banco até ser corrigido
   const raw = (sorted.length === 0 && !type && !(config.owed && config.owed.has(date))) || incomplete ? 0 : credited - expected;
-  const balance = sorted.length > 0 && Math.abs(raw) <= config.tolerance ? 0 : raw;
+  const tolerated = sorted.length > 0 && Math.abs(raw) <= config.tolerance ? 0 : raw;
+  const balance = extraValue(tolerated, date, doubled, config);
   return {
     date, punches: sorted, mark: mark || null, dayType: type, doubled, holiday,
     workedMinutes: worked, expectedMinutes: expected, balanceMinutes: balance, incomplete, openSince,
@@ -1062,7 +1063,8 @@ const round5 = (m) => Math.round(m / 5) * 5;
  * Igual ao Android (Planner.nextPunches).
  */
 export function nextPunches(s, config, extra, now, planned = []) {
-  const E = s.expectedMinutes, L = config.lunch || 0, p = s.punches, n = p.length, nowM = minutesOf(now);
+  if (!planned.length && s.date) planned = schedulePlanned(scheduleOn(s.date, config));
+  const E = s.expectedMinutes, L = s.date ? lunchOn(s.date, config) : (config.lunch || 0), p = s.punches, n = p.length, nowM = minutesOf(now);
   if (E <= 0 && !extra) return [];
   const toMin = (t) => (typeof t === 'string' ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)) : t);
   const pl = planned.map(toMin).filter((x) => Number.isFinite(x));
@@ -1157,4 +1159,42 @@ export function plausibleDate(read, candidates, now, fromCamera) {
     if (plausibleOn(iso, now, fromCamera)) vars.push(iso);
   }
   return vars.sort((a, b) => dist(a) - dist(b))[0] || read;
+}
+
+// ---------------- jornada por período e regras do banco (igual ao Android: Reduction.kt / WorkHoursCalculator) ----------------
+/** Carga do dia pelo horário: saída − entrada − almoço. d = { start:'07:36', end:'17:00', lunch:60, lunchAt?:'12:00' } */
+export function scheduleMinutes(d) {
+  if (!d) return 0;
+  return Math.max(0, ((toMin(d.end) - toMin(d.start)) % 1440 + 1440) % 1440 - (d.lunch || 0));
+}
+/** Horários previstos do dia: entrada, saída e volta do almoço, saída. */
+export function schedulePlanned(d) {
+  if (!d) return [];
+  if (!d.lunch) return [d.start, d.end];
+  const m = scheduleMinutes(d);
+  const out = d.lunchAt || hm((toMin(d.start) + Math.floor((Math.floor(m / 2) + 2) / 5) * 5) % 1440);
+  return [d.start, out, hm((toMin(out) + d.lunch) % 1440), d.end];
+}
+/** Etapa da jornada que vale na data (a mais recente que já começou), ou null. */
+export function phaseOn(date, phases) {
+  return [...(phases || [])].sort((a, b) => a.from.localeCompare(b.from)).filter((p) => p.from <= date).pop() || null;
+}
+/** Monta uma etapa a partir do horário de cada dia (seg..dom; null = folga). */
+export function phaseFromSchedule(from, schedule, label = null) {
+  const weekly = schedule.map(scheduleMinutes);
+  const first = schedule.find(Boolean);
+  return { from, label: label || `${formatDuration(weekly.reduce((a, b) => a + b, 0))} por semana`, weekly, punchTimes: first ? schedulePlanned(first) : null, schedule };
+}
+/** Horário do dia na jornada que vale na data. */
+export function scheduleOn(date, config) {
+  const i = weekdayIndex(date), ph = phaseOn(date, config.phases);
+  return (ph ? ph.schedule?.[i] : config.baseSchedule?.[i]) || null;
+}
+export function lunchOn(date, config) { const d = scheduleOn(date, config); return d ? d.lunch || 0 : config.lunch || 0; }
+/** Valor da extra do dia: limite por dia e quanto vale cada hora (dia útil ou sábado). Débito e dias em dobro não mudam. */
+export function extraValue(balance, date, doubled, config) {
+  if (balance <= 0 || doubled) return balance;
+  const capped = config.dailyExtraCap > 0 ? Math.min(balance, config.dailyExtraCap) : balance;
+  const f = weekdayIndex(date) === 5 ? (config.extraFactorSaturday || 1) : (config.extraFactorWeekday || 1);
+  return Math.round(capped * f);
 }

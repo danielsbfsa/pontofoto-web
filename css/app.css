@@ -207,3 +207,5 @@ body { background: var(--bg); background-attachment: fixed; min-height: 100vh; }
 [data-style="terminal"] .card, [data-style="terminal"] .tile { box-shadow: inset 0 0 0 1px var(--glow-a); }
 [data-style="terminal"] .brand { box-shadow: 0 0 0 1px var(--glow); }
 [data-style="gradiente"] .card, [data-style="gradiente"] .tile { box-shadow: 0 6px 20px rgba(0,0,0,.08); }
+.cal .c small { font-size: 9.5px; font-weight: 800; letter-spacing: -0.3px; line-height: 1.1; margin-top: 2px; white-space: nowrap; }
+.cal:not(.pick) .c { aspect-ratio: 0.82; }
